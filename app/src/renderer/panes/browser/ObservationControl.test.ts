@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { AppEvent } from '../../../core/events/index';
 import { installFakeApi, type FakeApi } from '../../testing/fakeApi';
 import { render, type Rendered } from '../../testing/render';
 import { ObservationControl } from './ObservationControl';
@@ -75,5 +76,49 @@ describe('ObservationControl', () => {
     await open();
     await open();
     expect(q('[data-testid="observation-popover"]'), 'closed again').toBeNull();
+  });
+
+  const log = () => q('.observation-log')?.textContent;
+  const accessed = (nodeId: string) => act(async () => fake.emit({ type: 'browser.accessed', entry: { id: 1, at: '', sessionId: 's', folderId: 'f', nodeId, kind: 'act', origin: 'https://a.test', bytes: 0, outcome: 'refused_off' } } as unknown as AppEvent));
+  const entry = (id: number, kind: string) => ({ id, at: '2026-11-17T10:00:00.000Z', kind, outcome: 'ok' });
+
+  it('does not say that no agent has read the tab before the log is known, nor when it cannot be read', async () => {
+    await mount();
+    await open();
+    await open();
+    let answer!: (value: unknown) => void;
+    fake.respond('browser_access_log', () => new Promise((resolve) => { answer = resolve; }));
+    await open();
+    expect(log(), 'while the log is read').toBe('Loading.');
+    await act(async () => answer({ ok: false, error: { code: 'failed', message: 'the store is closed' } }));
+    expect(log(), 'the reason').toBe('The access log could not be read: the store is closed');
+  });
+
+  it('follows every access to the tab while it is open, and shows the newest log', async () => {
+    await mount({ entries: [entry(1, 'read_page')] });
+    await open();
+    const answers: ((value: unknown) => void)[] = [];
+    fake.respond('browser_access_log', () => new Promise((resolve) => answers.push(resolve)));
+    await accessed('other');
+    expect(answers, 'another tab').toHaveLength(0);
+    await accessed('leaf1');
+    await accessed('leaf1');
+    await act(async () => answers[1]!({ entries: [entry(3, 'act')] }));
+    await act(async () => answers[0]!({ entries: [entry(2, 'read_page')] }));
+    expect(log(), 'the newest log').toContain('act ok');
+    expect(log(), 'not the one before').not.toContain('read_page');
+    await open();
+    expect(fake.subscriberCount(), 'closed: it listens to nothing').toBe(0);
+  });
+
+  it('says so when the app refuses the switch, until the user picks again', async () => {
+    await mount({ mode: 'live' });
+    fake.respond('ui_set_observation', { ok: false, error: { code: 'failed', message: 'the setting could not be stored' } });
+    await open();
+    await act(async () => radios()[0]!.click());
+    expect(q('.observation-popover [role="alert"]')?.textContent, 'agents still see the page').toBe('the setting could not be stored');
+    fake.respond('ui_set_observation', {});
+    await act(async () => radios()[0]!.click());
+    expect(q('.observation-popover [role="alert"]'), 'gone').toBeNull();
   });
 });
