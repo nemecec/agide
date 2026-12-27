@@ -154,6 +154,10 @@ describe('hard floors', () => {
     expect(bash('echo $((ls) # ); git push origin main\n)', { 'shell.opaque': mode, 'git.push': 'deny' }), 'with a push that the profile denies').toMatchObject({ decision: 'deny', classId: 'git.push' });
   });
 
+  it.each(['allow', 'notify', 'draft', 'approve'] as const)('asks for an expansion that shells end in different places when unreadable commands are on %s', (mode) => {
+    expect(bash('((1 + ${x#))} # )); git push origin main', { 'shell.opaque': mode })).toEqual({ decision: 'ask', classId: 'shell.opaque', mode: 'approve', reason: 'Needs approval: expansion that shells end in different places (shell.opaque, approve)' });
+  });
+
   it('refuses a command that is not read to its end when unreadable commands are denied', () => {
     expect(bash(deep('ls'), { 'shell.opaque': 'deny' })).toMatchObject({ decision: 'deny', classId: 'shell.opaque', mode: 'deny' });
   });

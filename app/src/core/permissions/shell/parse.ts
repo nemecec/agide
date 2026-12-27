@@ -26,6 +26,9 @@ export class ShellParseError extends Error {
   }
 }
 
+/** An expansion that shells end at different places, so a command can stand behind any of them. */
+export class ShellDisputeError extends ShellParseError {}
+
 /** The command is longer or nested deeper than the parser reads, so nothing is known about the rest of it. */
 export class ShellLimitError extends Error {
   constructor(message: string) {
@@ -40,6 +43,8 @@ export const MAX_LENGTH = 100_000;
 const NAME_CHAR = /[A-Za-z0-9_]/;
 const SPECIAL_PARAMETER = /[@*#?$!\-0-9]/;
 const DOUBLE_QUOTE_ESCAPES = '$`"\\';
+/** The characters that arithmetic ends by: `((...))` and `$[...]`. */
+type Pair = '()' | '[]';
 
 /** Words a command can follow inside the same simple command. */
 export const RESERVED_WORDS: ReadonlySet<string> = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'do', 'done', 'coproc']);
@@ -93,7 +98,7 @@ function parseSubstitution(state: State, src: string, pos: number): number {
   const inner = nested(state, src, pos);
   parseList(inner, true);
   // bash finds the end of `$((` by counting parentheses, also the ones in a comment or a here-document. A continued line can stand between the two.
-  if (/^(?:\\\n)*\(/.test(src.slice(pos)) && /#|<</.test(src.slice(pos, inner.pos)) && src[skipBalanced(src, pos, '(', ')')] !== ')') throw new ShellParseError('unreadable nested subshell');
+  if (/^(?:\\\n)*\(/.test(src.slice(pos)) && /#|<</.test(src.slice(pos, inner.pos)) && src[skipBalanced(src, pos, '()')] !== ')') throw new ShellParseError('unreadable nested subshell');
   return inner.pos;
 }
 
@@ -378,13 +383,16 @@ function continuedLineEnd(src: string, from: number): number {
   return end;
 }
 
-function scanExpansions(state: State, body: string): void {
+/** Finds the commands in `body`. In arithmetic, each substitution must hold the characters of `pair` in pairs. */
+function scanExpansions(state: State, body: string, pair?: Pair): void {
   for (let i = 0; i < body.length; i++) {
     const ch = body[i]!;
+    const from = i;
     if (ch === '\\') i++;
     else if (ch === '$' && body[i + 1] === '(') i = parseSubstitution(state, body, i + 2) - 1;
     else if (ch === '$' && body[i + 1] === '{') refuseCommandInBraces(body, i);
     else if (ch === '`') i = parseBacktick(state, body, i);
+    if (pair && ch !== '\\' && i > from) requirePairs(body.slice(from, i + 1), pair);
   }
 }
 
@@ -408,13 +416,48 @@ function refuseCommandInBraces(src: string, dollar: number): void {
 function skipArithmetic(state: State, open: number): boolean {
   const { src } = state;
   if (src[open + 1] !== '(') return false;
-  const end = skipBalanced(src, open + 1, '(', ')');
-  if (src[end] !== ')') return false;
+  const end = skipBalanced(src, open + 1, '()');
   const text = src.slice(open + 2, end - 1);
+  requireWholeExpansions(text, '()');
+  if (src[end] !== ')') return false;
   if (/[\[\]\\]/.test(text.replaceAll('\\\n', '').replaceAll(/\$\{[^{}]*\}/g, ''))) throw new ShellParseError('unreadable arithmetic');
-  scanExpansions(state, text);
+  scanExpansions(state, text, '()');
   state.pos = end + 1;
   return true;
+}
+
+/** Returns the index after the `$[...]` at `dollar` and finds the substitutions in it. */
+function skipBracketArithmetic(state: State, dollar: number): number {
+  const end = skipBalanced(state.src, dollar + 1, '[]');
+  const text = state.src.slice(dollar + 2, end - 1);
+  requireWholeExpansions(text, '[]');
+  scanExpansions(state, text, '[]');
+  return end;
+}
+
+/**
+ * Refuses arithmetic in which a `${...}` holds one of `pair` without the other or does not end. zsh reads the braces as
+ * one unit and bash counts the characters in them, so the two end the arithmetic at different places.
+ */
+function requireWholeExpansions(text: string, pair: Pair): void {
+  const open: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\') i++;
+    else if (ch === '$' && text[i + 1] === '{') open.push(0);
+    else if (open.length === 0) continue;
+    else if (ch === pair[0]) open[open.length - 1]! += 1;
+    else if (ch === pair[1]) open[open.length - 1]! -= 1;
+    else if (ch === '}' && open.pop() !== 0) throw new ShellDisputeError('one of a pair in a parameter expansion in arithmetic');
+  }
+  if (open.length > 0) throw new ShellDisputeError('arithmetic ends in a parameter expansion');
+}
+
+/** The same for a substitution in arithmetic. */
+function requirePairs(substitution: string, pair: Pair): void {
+  if (substitution.startsWith('`') && substitution.includes('\\"')) throw new ShellParseError('escaped quote in backticks in arithmetic');
+  const bare = substitution.replaceAll(/\\[^]/g, '');
+  if (bare.split(pair[0]!).length !== bare.split(pair[1]!).length) throw new ShellDisputeError('one of a pair in a substitution in arithmetic');
 }
 
 /** Reads one character or one quoted or expanded part of a word and appends it to `word`. */
@@ -492,13 +535,13 @@ function readDollar(state: State, word: WordBuilder, quoted: boolean): void {
     const start = state.pos;
     skipParameterExpansion(state, quoted);
     const parameter = src.slice(start + 2, state.pos - 1);
+    // bash 5.3 reads a `$[...]` in it as one unit, also over a closing brace.
+    if (parameter.replaceAll(/\$\{#?\w+\}/g, '').replaceAll(/\$\[[^\[\](){}'"`\\]*\]/g, '').includes('$[')) throw new ShellDisputeError('bracket arithmetic in a parameter expansion');
     if (!parameter.startsWith('#') && (/^@/.test(parameter) || /\[@\]/.test(parameter) || /:\+['"]?-|(?<!:)\+['"]?-/.test(parameter) ||
       (!quoted && (/^\*/.test(parameter) || /\[\*\]/.test(parameter) || /^(?:[A-Za-z0-9_]*_)?(?:ARGS|OPTS|FLAGS|OPTIONS)(?:[:+?=-]|$)/i.test(parameter))))) word.multiple = true;
-  } else if (next === '[' && !quoted) {
+  } else if (next === '[') {
     markUnknown(word);
-    const end = skipBalanced(src, state.pos + 1, '[', ']');
-    scanExpansions(state, src.slice(state.pos + 2, end - 1));
-    state.pos = end;
+    state.pos = skipBracketArithmetic(state, state.pos);
   } else if (next === '"' && !quoted) {
     state.pos++;
   } else if (next === "'" && !quoted) {
@@ -529,17 +572,21 @@ function findAnsiCEnd(src: string, from: number): number {
   throw new ShellParseError('unterminated $-quoted string');
 }
 
-/** Index after the group that opens at `open`, counting nested pairs; quoted arithmetic requires approval. */
-function skipBalanced(src: string, open: number, left: string, right: string): number {
+/**
+ * Index after the group that opens at `open`, counting nested pairs; quoted arithmetic requires approval. bash refuses a
+ * quote in `$[...]` that zsh reads over, while two parentheses with a quote can be nested subshells in every shell.
+ */
+function skipBalanced(src: string, open: number, pair: Pair): number {
+  const Refusal = pair === '[]' ? ShellDisputeError : ShellParseError;
   let depth = 0;
   for (let i = open; i < src.length; i++) {
     const ch = src[i]!;
     if (ch === '\\') i++;
-    else if (ch === "'" || ch === '"') throw new ShellParseError('quote in arithmetic');
-    else if (ch === left) depth++;
-    else if (ch === right && --depth === 0) return i + 1;
+    else if (ch === "'" || ch === '"') throw new Refusal('quote in arithmetic');
+    else if (ch === pair[0]) depth++;
+    else if (ch === pair[1] && --depth === 0) return i + 1;
   }
-  throw new ShellParseError('unbalanced parentheses');
+  throw new Refusal('unbalanced parentheses');
 }
 
 /**

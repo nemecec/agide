@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseShell, ShellLimitError, ShellParseError } from './parse';
+import { parseShell, ShellDisputeError, ShellLimitError, ShellParseError } from './parse';
 
 const texts = (source: string): string[][] => parseShell(source).map((command) => command.words.map((word) => word.text));
 
@@ -171,6 +171,26 @@ describe('shell parser: words, separators and nesting', () => {
     expect(texts('echo $((a); b) c'), 'substitution that starts with a subshell').toEqual([['a'], ['b'], ['echo', '$', 'c']]);
     expect(texts('echo $((1 + (2 * 3))) b'), 'parentheses in arithmetic').toEqual([['echo', '$', 'b']]);
     expect(() => parseShell(raw`echo $(( ')' ))`)).toThrow(ShellParseError);
+  });
+
+  it('refuses arithmetic that ends inside a parameter expansion or counts a parenthesis of one', () => {
+    for (const source of ['echo $((1 + ${x#))} # )); b', 'echo $((1 + ${x#\\}))} # )); b', 'echo $(( ( ${x#)} )) # )); b', 'echo $(( (1 + ${x#(} ) ))) b', 'echo $(( ${a:-(${b}} ))) c']) {
+      expect(() => parseShell(source), source).toThrow(ShellDisputeError);
+    }
+    expect(texts('echo $(( ${a:-$(b)} + ${c:-${d}} )) e'), 'parentheses in pairs').toEqual([['b'], ['echo', '$', 'e']]);
+  });
+
+  it('refuses bracket arithmetic in which an expansion holds a bracket without its pair', () => {
+    for (const source of ['echo $[1 + ${x#]} # ]; b', 'echo $[1 + ${x#[} ] ]; b', 'echo $[1 + `echo [` # ]; b # ]', 'echo $[1 + $(a # [\n) # ]; b # ]', 'echo $(( 1 + `ls # (` ) )) # b', 'echo ${y:-$[ } # ]}; b']) {
+      expect(() => parseShell(source), source).toThrow(ShellDisputeError);
+    }
+    expect(texts('echo $[ ${a:-$(b [ c ])} + ${#d[@]} ] "$[ $(b) + 1 ]" ${x:-$[a + 1]} e'), 'brackets in pairs').toEqual([['b', '[', 'c', ']'], ['b'], ['echo', '$', '$', '$', 'e']]);
+    expect(texts('echo $[ $(b \\[) ] c'), 'an escaped bracket').toEqual([['b', '['], ['echo', '$', 'c']]);
+  });
+
+  it('refuses a quote in bracket arithmetic and an escaped quote in backticks in arithmetic', () => {
+    for (const source of ['echo "$[1 + " # ]"; b', 'echo $[ `b \\"c d\\"` ]', 'echo "$(( ${x:-`b \\"c d\\"`} ))"']) expect(() => parseShell(source), source).toThrow(ShellParseError);
+    expect(texts('echo $[ $(b c\\"d) ]')[0], 'an escaped quote in another substitution').toEqual(['b', 'c"d']);
   });
 
   it('reads an escaped quote in backticks as a quote only inside double quotes', () => {

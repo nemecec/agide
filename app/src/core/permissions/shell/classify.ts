@@ -1,5 +1,5 @@
 import type { ActionClassId } from '../types';
-import { MAX_LENGTH, parseShell, RESERVED_WORDS, ShellParseError, startsAlwaysBlock, type Body, type ShellWord, type SimpleCommand } from './parse';
+import { MAX_LENGTH, parseShell, RESERVED_WORDS, ShellDisputeError, ShellParseError, startsAlwaysBlock, type Body, type ShellWord, type SimpleCommand } from './parse';
 
 /** One class a command line falls into. A command line can have several, one per simple command. */
 export interface ClassHit {
@@ -14,16 +14,17 @@ export interface ClassHit {
 const OPAQUE: ClassHit = { classId: 'shell.opaque', reason: 'command the gate cannot read' };
 /** The gate stopped at a limit, so an action can stand in the rest. This asks also when the profile allows unreadable commands. */
 const UNFINISHED: ClassHit = { classId: 'shell.opaque', reason: 'command too long or nested too deeply for the gate to read to its end', hard: true };
-/** Shells end a substitution that starts with two parentheses at different places when a comment stands in it, so an action can stand behind any of them. */
-const DISPUTED: ClassHit = { classId: 'shell.opaque', reason: 'comment in a substitution that shells end in different places', hard: true };
+/** Shells end these at different places, so an action can stand behind any of them. */
+const DISPUTED_COMMENT: ClassHit = { classId: 'shell.opaque', reason: 'comment in a substitution that shells end in different places', hard: true };
+const DISPUTED_EXPANSION: ClassHit = { classId: 'shell.opaque', reason: 'expansion that shells end in different places', hard: true };
 const MAX_DEPTH = 4;
 /** A nested command line can be read in several ways, each of which holds the next one. This many characters are read of all of them together, beside the command itself. */
 const NESTED_LENGTH = 20 * MAX_LENGTH;
 let room = 0;
 /** A limit or an unexpected error ended a reading of this call. */
 let unfinished = false;
-/** A comment stands in a substitution of this call that starts with two parentheses. */
-let disputed = false;
+/** What this call holds that shells end at different places. */
+let disputed: ClassHit | undefined;
 /** The texts that this call has read, with their depth. A package runner names the same line in several readings. */
 const known = new Map<string, ClassHit[]>();
 /** How many texts of this call the parser stopped in. */
@@ -81,10 +82,10 @@ export function classifyBash(command: string): ClassHit[] {
   room = command.length + NESTED_LENGTH;
   unfinished = false;
   known.clear();
-  disputed = false;
+  disputed = undefined;
   try {
     const hits = classifySource(command, 0);
-    if (disputed && !unfinished) return [DISPUTED, ...hits.filter((hit) => hit !== OPAQUE)];
+    if (disputed && !unfinished) return [disputed, ...hits.filter((hit) => hit !== OPAQUE)];
     return unfinished ? [UNFINISHED, ...hits.filter((hit) => hit !== OPAQUE)] : hits;
   } catch {
     return [UNFINISHED];
@@ -93,6 +94,7 @@ export function classifyBash(command: string): ClassHit[] {
 
 /** A text that the shell grammar does not explain is unreadable. Every other error means that the reading did not reach the end. */
 function noteStop(error: unknown): void {
+  if (error instanceof ShellDisputeError) disputed ??= DISPUTED_EXPANSION;
   if (!(error instanceof ShellParseError)) unfinished = true;
 }
 
@@ -188,8 +190,10 @@ function* splitPlain(source: string, counted = false): Generator<ShellWord[]> {
   };
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]!;
-    if (ch === '#' && !active && open > 0) left = active = disputed = true;
-    else if (ch === '#' && !active && source[i - 1] !== ')') {
+    if (ch === '#' && !active && open > 0) {
+      left = active = true;
+      disputed ??= DISPUTED_COMMENT;
+    } else if (ch === '#' && !active && source[i - 1] !== ')') {
       while (i < source.length && source[i] !== '\n') i++;
       i--;
     } else if (ch === '\\') {
