@@ -8,6 +8,7 @@ export type { SetupState };
 /** The file `setup.json` of a profile. Keys it does not know are dropped when it is read. */
 export const setupStateSchema = z.object({
   schema: z.literal(1),
+  dismissedRepairs: z.array(z.enum(['ssh', 'git'])).optional(),
   seededAt: z.iso.datetime().optional(),
   copy: z
     .object({ appliedAt: z.iso.datetime(), source: z.string().startsWith('/').max(4096) })
@@ -30,6 +31,7 @@ const UNKNOWN_SEEDING = new Date(0).toISOString();
 const isoTime = z.iso.datetime();
 
 const clean = (state: SetupState): SetupState => ({
+  ...(state.dismissedRepairs === undefined ? {} : { dismissedRepairs: state.dismissedRepairs }),
   ...(state.seededAt === undefined ? {} : { seededAt: state.seededAt }),
   ...(state.copy === undefined ? {} : { copy: { appliedAt: state.copy.appliedAt, source: state.copy.source } }),
   ...(state.folderId === undefined ? {} : { folderId: state.folderId }),

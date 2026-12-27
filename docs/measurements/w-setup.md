@@ -124,3 +124,8 @@ A root without profile data gets a profile named `default` with the `directory` 
 
 - The effect of `--clipboard=false` on the output of `gh auth login` was not measured in a second run.
 - The `claude plugin` commands that the copy preview builds match the help output of the installed CLI; running them was not measured.
+
+
+## Profile Git settings, December 2026
+
+A real Git invocation in a temporary home with system configuration disabled returned the profile identity from `git config --global user.email`. Replacing `include.path` preserved that identity. A credential helper for another host returned its fixture username after a tool-file update. A session edit of the generated identity was replaced by the profile identity at that update. The probe used local files and no network.

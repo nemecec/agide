@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path';
+import { gitLockObserved, gitConfigProblem, renderGitConfig } from '../profile/toolFiles';
 import type { CommandResult } from '../commands/types';
 import type { InboxEvent, InboxItem, InboxService } from '../inbox/types';
 import { ITEM_STATES } from '../inbox/types';
@@ -68,6 +70,7 @@ export interface SetupDeps {
   readonly loginCwd: () => string;
   readonly copy: CopyEngine;
   readonly fs: CopyFs;
+  readonly gitProblem?: typeof gitConfigProblem;
   readonly timers: Timers;
   readonly now?: () => Date;
   readonly githubSpawn?: GithubLoginSpawn | undefined;
@@ -148,7 +151,19 @@ export class SetupService {
     const settings = this.deps.settings();
     const folderId = this.findFolder();
     const inputs: StepInputs = { settings, state: this.deps.state.read(), checks: this.checks, reminders: this.reminderFacts(), leaves: this.stepLeaves(folderId), folderId };
-    const status = computeSteps(inputs);
+    let status = computeSteps(inputs);
+    const config = this.deps.toolEnv()?.['GIT_CONFIG_GLOBAL'];
+    const problem = config === undefined ? undefined : (this.deps.gitProblem ?? gitConfigProblem)(config, renderGitConfig(settings, { tools: { sshConfig: join(dirname(config), 'ssh_config') } }));
+    if (problem !== undefined) status = { ...status, steps: status.steps.map((step) => step.id === 'git' ? { ...step, state: inputs.state.dismissedRepairs?.includes('git') ? 'skipped' : 'open', detail: problem } : step) };
+    if (settings.tools.mode === 'isolated' && settings.tools.ssh !== undefined) {
+      const ssh = settings.tools.ssh;
+      if (this.deps.fs.stat(ssh.agentSocket) === undefined || this.deps.fs.stat(ssh.publicKeyFile)?.kind !== 'file') {
+        status = { ...status, steps: status.steps.map((step) => step.id === 'ssh' ? { ...step, state: (inputs.state.dismissedRepairs?.includes('ssh')) ? 'skipped' : 'open', detail: 'The ssh socket or public key file is missing. Enter the current paths and save.' } : step) };
+      }
+    }
+    const dismissedRepairs = inputs.state.dismissedRepairs?.filter((id) => ((id === 'git' && config !== undefined && gitLockObserved(config)) || status.steps.some((step) => step.id === id && step.detail !== undefined)));
+    if (dismissedRepairs?.length !== inputs.state.dismissedRepairs?.length) this.deps.state.update({ dismissedRepairs: dismissedRepairs ?? [] });
+    status = { ...status, allSet: status.steps.every((step) => !step.required || step.state === 'done') };
     this.lastStatus = status;
     return { inputs, status };
   }
@@ -300,10 +315,14 @@ export class SetupService {
     }
     for (const id of STEP_IDS) {
       const open = inputs.reminders[id]?.open;
-      if (open !== undefined && status.steps.every((step) => step.id !== id)) this.deps.inbox.resolve(open.id, 'dismissed');
+      if (open !== undefined && status.steps.every((step) => step.id !== id)) this.dismissByApp(() => this.deps.inbox.resolve(open.id, 'dismissed'));
     }
     if (!isIsolated(this.deps.settings())) return;
     for (const step of status.steps) {
+      if (inputs.state.seededAt !== undefined && (step.id === 'ssh' || step.id === 'git') && step.detail !== undefined && step.state === 'open' && step.itemId === undefined && !inputs.state.dismissedRepairs?.includes(step.id)) {
+        const leafId = step.leafId ?? this.placeLeaf(status.folderId ?? this.createFolder(), step.id);
+        this.deps.inbox.post(buildReminder(step.id, leafId));
+      }
       if (step.state === 'done' && step.itemId !== undefined) this.deps.inbox.resolve(step.itemId, 'acted');
     }
     if (loginRepostDue(inputs)) {
@@ -328,7 +347,8 @@ export class SetupService {
     await Promise.all(
       steps.map(async (step) => {
         try {
-          this.checks[step] = await (step === 'login' ? this.deps.runners.claude(env) : this.deps.runners.gh(env));
+          const result = await (step === 'login' ? this.deps.runners.claude(env) : this.deps.runners.gh(env));
+          this.checks[step] = result.ok === undefined ? { ...this.checks[step], ...result } : result;
         } catch (error) {
           this.deps.onError?.(error);
         }
@@ -456,6 +476,13 @@ export class SetupService {
 
   // Events of the tree, the inbox and the sessions
 
+  private appDismissal = false;
+
+  private dismissByApp(action: () => void): void {
+    this.appDismissal = true;
+    try { action(); } finally { this.appDismissal = false; }
+  }
+
   private onTree(event: TreeEvent): void {
     if (event.type !== 'tree.subtree_removed') return;
     const folderGone = event.removed.some((node) => node.id === this.folderId);
@@ -466,13 +493,17 @@ export class SetupService {
       const step = STEP_IDS.find((id) => id === node.surfaceId);
       if (step !== undefined) steps.add(step);
     }
-    for (const step of folderGone ? STEP_IDS : steps) if (held[step] === undefined) this.deps.inbox.resolveByDedupeKey(reminderKey(step), 'dismissed');
+    for (const step of folderGone ? STEP_IDS : steps) if (held[step] === undefined) this.dismissByApp(() => this.deps.inbox.resolveByDedupeKey(reminderKey(step), 'dismissed'));
     if (folderGone || steps.size > 0) this.publish(this.compute().status);
     this.syncPolling();
   }
 
   private onInbox(event: InboxEvent): void {
-    if (event.type === 'inbox.item_changed' && event.item.origin === SETUP_ORIGIN) this.publish(this.compute().status);
+    if (event.type === 'inbox.item_changed' && event.item.origin === SETUP_ORIGIN) {
+      const step = stepOf(event.item);
+      if ((step === 'ssh' || step === 'git') && event.item.resolution === 'dismissed' && !this.appDismissal && this.compute().status.steps.some((entry) => entry.id === step && entry.detail !== undefined)) this.deps.state.update({ dismissedRepairs: [...new Set([...(this.deps.state.read().dismissedRepairs ?? []), step])] });
+      this.publish(this.compute().status);
+    }
   }
 
   private onSession(event: SessionEvent): void {
@@ -501,7 +532,9 @@ export class SetupService {
     this.requireIsolated();
     const configDir = this.deps.githubConfigDir();
     if (configDir === undefined) throw new SetupError('invalid', 'this profile has no folder of its own for the GitHub sign-in');
-    return { command: shellCommand({ GH_CONFIG_DIR: configDir }, ['gh', 'auth', 'login', '--insecure-storage']), configDir, inAppLogin: this.deps.githubSpawn !== undefined };
+    const gitConfig = this.deps.toolEnv()?.['GIT_CONFIG_GLOBAL'];
+    if (gitConfig === undefined || this.deps.fs.stat(gitConfig)?.kind !== 'file') throw new SetupError('invalid', 'the profile git configuration is missing; restart the app to create it before signing in from Terminal');
+    return { command: shellCommand({ GH_CONFIG_DIR: configDir, GIT_CONFIG_GLOBAL: gitConfig }, ['gh', 'auth', 'login', '--insecure-storage']), configDir, inAppLogin: this.deps.githubSpawn !== undefined };
   }
 
   githubLoginStart(): GithubLoginProgress {
@@ -542,15 +575,15 @@ export class SetupService {
     return this.deps.copy.listSources();
   }
 
-  copyPreview(source: string): CopyPreview {
+  copyPreview(source: string, outsideLinks: readonly string[] = []): CopyPreview {
     this.requireCopyStep();
-    return this.deps.copy.preview({ source });
+    return this.deps.copy.preview({ source, outsideLinks });
   }
 
   copyApply(input: Parameters<CopyEngine['apply']>[0]): CopyResult {
     this.requireCopyStep();
     const { appliedAt, source, ...result } = this.deps.copy.apply(input);
-    this.deps.state.update({ copy: { appliedAt, source } });
+    if (result.copied.length > 0) this.deps.state.update({ copy: { appliedAt, source } });
     this.status();
     return result;
   }

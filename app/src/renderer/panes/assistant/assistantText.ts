@@ -18,6 +18,7 @@ export function blockedText(blocked: AssistantBlocked): string {
     case 'directory_writable': return `Agents may write to the assistant's folder on disk, or could before: ${paths}.` + (blocked.command === undefined ? '' : ` After checking that no agent wrote in ${paths}, quit the app, run: ${plainText(blocked.command)}, then start the app again.`);
     case 'parent_claude_md': return `Claude instructions above the assistant's folder on disk would reach it: ${paths}. Move it away, then try again.`;
     case 'no_grant': return 'The app could not give the assistant its tools, so it did not start.';
+    case 'login_check': return 'The Claude sign-in check had no answer. Try again.';
     case 'stop_failed': return "The app could not stop the assistant's session, so that session runs on.";
     case 'launch_failed': return "The assistant's session did not start.";
   }

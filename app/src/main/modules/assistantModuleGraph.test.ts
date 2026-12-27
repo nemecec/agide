@@ -32,7 +32,7 @@ let root: string;
 let record: string;
 let app: AppModules | undefined;
 const saved = { ...process.env };
-const login = vi.fn(async () => ({ ok: true }));
+const login = vi.fn(async (): Promise<{ ok?: boolean }> => ({ ok: true }));
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'assistant-graph-')));
   home = join(dir, 'home'); root = join(dir, 'profiles'); record = join(dir, 'launches.jsonl');
@@ -48,6 +48,7 @@ beforeEach(() => {
   process.env['AGIDE_TASK_BASE'] = join(dir, 'tasks');
   ensureProfilesRoot({ root, env: {} });
   login.mockClear();
+  login.mockResolvedValue({ ok: true });
 });
 afterEach(async () => {
   try { await app?.close(); app = undefined; }
@@ -668,4 +669,11 @@ it('recovers a moved preferences note through the user command and preserves its
   expect(notes.read(old.id, {}, { kind: 'ui' }).text, 'old note text survives recovery').toBe('Keep this previous preference text.');
   expect(tree.get(old.nodeId)?.parentId, 'old note placement survives recovery').toBe(destination.id);
   expect(await app!.commands.invoke('assistant_preferences_make', {}, { kind: 'ui' }), 'stale recovery command cannot replace valid identity').toMatchObject({ ok: false, error: { code: 'refused' } });
+});
+
+it('does not start the assistant when the login check has no answer', async () => {
+  login.mockResolvedValue({});
+  await boot();
+  expect(await enable()).toMatchObject({ status: 'blocked', blocked: { reason: 'login_check' } });
+  expect(launches()).toEqual([]);
 });

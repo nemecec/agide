@@ -19,9 +19,9 @@ const words = (command: string, env: Record<string, string> = {}): string[] =>
 
 describe('the hooks rewrite and the quoting of the shell', () => {
   it('reproduces the review finding: an unquoted path into a target with a space stays one word', () => {
-    const result = rewrite('bash ~/.claude/hooks/a.sh --x');
-    expect(result.command, 'the space and nothing else is escaped').toBe('bash /home/x/Library/Application\\ Support/agide/profiles/p/claude/hooks/a.sh --x');
-    expect(words(result.command.replace(/^bash /, '')), 'the shell reads the path as one word').toEqual([`${spaced}/hooks/a.sh`, '--x']);
+    const result = rewrite('node ~/.claude/hooks/a.sh --x');
+    expect(result.command, 'the space and nothing else is escaped').toBe('node /home/x/Library/Application\\ Support/agide/profiles/p/claude/hooks/a.sh --x');
+    expect(words(result.command.replace(/^node /, '')), 'the shell reads the path as one word').toEqual([`${spaced}/hooks/a.sh`, '--x']);
     expect([result.rewritten, result.left], 'one rewritten, none left').toEqual([1, 0]);
   });
 
@@ -47,12 +47,9 @@ describe('the hooks rewrite and the quoting of the shell', () => {
     expect([newline.command, newline.rewritten, newline.left], 'a newline anywhere').toEqual(['~/.claude/hooks/a.sh', 0, 1]);
   });
 
-  it('follows the quoting through a command with several places', () => {
-    const result = rewrite('cd "$HOME/.claude/hooks" && ./a.sh ~/.claude/hooks/b.sh \'x"y\' /home/u/.claude/hooks/c.sh');
-    expect(result.command, 'quoted as it stands, then escaped twice').toBe(
-      `cd "${spaced}/hooks" && ./a.sh /home/x/Library/Application\\ Support/agide/profiles/p/claude/hooks/b.sh 'x"y' /home/x/Library/Application\\ Support/agide/profiles/p/claude/hooks/c.sh`,
-    );
-    expect(result.rewritten, 'three places').toBe(3);
+  it('leaves the whole command when it names the hooks folder itself', () => {
+    const command = 'cd "$HOME/.claude/hooks" && ./a.sh ~/.claude/hooks/b.sh';
+    expect(rewrite(command)).toEqual({ command, rewritten: 0, left: 2 });
   });
 
   it('leaves a place that follows a backslash, and reads an escaped quote as no quote', () => {
@@ -69,53 +66,10 @@ describe('the hooks rewrite and the quoting of the shell', () => {
   });
 });
 
-describe('a default value form of the shell', () => {
-  const plain = '/t/p/claude';
-  const escaped = '/home/x/Library/Application\\ Support/agide/profiles/p/claude';
-  /** `:+` uses the word after it only when the variable is set. The word of `:?` is the text of an error message, so the shell never runs it. */
-  const forms = [
-    { form: ':-', env: {}, runs: true },
-    { form: ':=', env: {}, runs: true },
-    { form: ':+', env: { X: '1' }, runs: true },
-    { form: ':?', env: {}, runs: false },
-  ];
-  const sources = ['$HOME/.claude', '~/.claude', '${HOME}/.claude', '/home/u/.claude'];
-
-  it('reproduces the review finding: a path after :-, :+, :? and := is rewritten inside double quotes, and the shell reads the new path', () => {
-    for (const [target, written] of [[spaced, spaced], [plain, plain]] as const) {
-      for (const { form, env, runs } of forms) {
-        for (const source of sources) {
-          const result = rewrite(`"\${X${form}${source}/hooks/a.sh}" --x`, target);
-          const label = `${form} ${source} into ${target}`;
-          expect(result.command, `${label}: the path is written as it is inside quotes`).toBe(`"\${X${form}${written}/hooks/a.sh}" --x`);
-          expect([result.rewritten, result.left], `${label}: one rewritten, none left`).toEqual([1, 0]);
-          if (runs) expect(words(result.command, env), `${label}: the shell reads the new path as one word`).toEqual([`${target}/hooks/a.sh`, '--x']);
-        }
-      }
-    }
-  });
-
-  it('escapes the path after the form outside quotes, as for any other place', () => {
-    for (const [target, written] of [[spaced, escaped], [plain, plain]] as const) {
-      for (const { form, env, runs } of forms) {
-        for (const source of sources) {
-          const result = rewrite(`\${X${form}${source}/hooks/a.sh} --x`, target);
-          expect(result.command, `${form} ${source} into ${target}`).toBe(`\${X${form}${written}/hooks/a.sh} --x`);
-          if (runs) expect(words(result.command, env), `${form} ${source} into ${target}: the shell reads the new path as one word`).toEqual([`${target}/hooks/a.sh`, '--x']);
-        }
-      }
-    }
-  });
-
-  it('counts the place as left when the path cannot be written there', () => {
-    const result = rewrite('"${X:-$HOME/.claude/hooks/a.sh}"', '/t/$x');
-    expect([result.command, result.rewritten, result.left], 'a $ inside double quotes').toEqual(['"${X:-$HOME/.claude/hooks/a.sh}"', 0, 1]);
-  });
-
-  it('keeps the - of a longer name or path strict: nothing after a - that does not follow a colon is a place', () => {
-    for (const command of ['a-$HOME/.claude/hooks/x', '--flag-/home/u/.claude/hooks/x', 'x:-a-$HOME/.claude/hooks/x']) {
-      expect(rewrite(command, plain), `${command} stays`).toEqual({ command, rewritten: 0, left: 0 });
-    }
+describe('shell expansions requiring review', () => {
+  it.each([':-', ':=', ':+', ':?'])('leaves the %s expansion', (form) => {
+    const command = `"\${X${form}$HOME/.claude/hooks/a.sh}"`;
+    for (const target of [spaced, '/t/plain']) expect(rewrite(command, target)).toEqual({ command, rewritten: 0, left: 1 });
   });
 });
 
@@ -131,10 +85,10 @@ describe('the shell forms the scanner does not follow', () => {
     expect(rewrite(command), 'left as it is and counted').toEqual({ command, rewritten: 0, left: 1 });
   });
 
-  it.each(forms)('rewrites %s when the target needs no escaping', (_name, command) => {
+  it.each(forms)('leaves %s when the target needs no escaping', (_name, command) => {
     const result = rewrite(command, '/t/p/claude');
-    expect(result.command, 'the plain path').toBe(command.replace('$HOME/.claude/hooks', '/t/p/claude/hooks'));
-    expect([result.rewritten, result.left], 'one rewritten, none left').toEqual([1, 0]);
+    expect(result.command, 'the command is retained').toBe(command);
+    expect([result.rewritten, result.left], 'the reference needs review').toEqual([0, 1]);
   });
 });
 
@@ -151,7 +105,7 @@ describe('strings that are not shell commands', () => {
   it('reproduces the review finding: a permission rule and an env value get the path as it is, commands get it escaped', () => {
     const result = rewriteSettings(JSON.stringify(settings), folders, spaced, true);
     expect(JSON.parse(result.text), 'the plain path outside commands, the escaped one in them').toEqual({
-      permissions: { allow: [`Read(${spaced}/hooks/**)`, `Bash(${spaced}/hooks/a.sh:*)`] },
+      permissions: { allow: [`Read(/${spaced}/hooks/**)`, `Bash(${spaced}/hooks/a.sh:*)`] },
       env: { HOOKS: `${spaced}/hooks` },
       statusLine: { type: 'command', command: `${escaped}/s.sh` },
       hooks: { Stop: [{ hooks: [{ type: 'command', command: `${escaped}/a.sh` }] }] },
@@ -206,6 +160,6 @@ describe('shellPathAt and replaceInCommand', () => {
   });
 
   it('builds the replacement with a function, so a $ in the path is not a pattern of the replacement', () => {
-    expect(replaceInCommand('x /s/hooks', /\/s\/hooks/g, "/t/$&$1'").text, 'the path as written, escaped').toBe("x /t/\\$\\&\\$1\\'");
+    expect(replaceInCommand('x /s/hooks/a.sh', /\/s\/hooks/g, "/t/$&$1'").text, 'the path as written, escaped').toBe("x /t/\\$\\&\\$1\\'/a.sh");
   });
 });

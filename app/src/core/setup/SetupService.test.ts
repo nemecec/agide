@@ -181,7 +181,7 @@ describe('done steps and reminders', () => {
 
   it('marks the copy step done from the copy record and the ssh step from the key', async () => {
     const rig = new SetupRig();
-    const service = await rig.start();
+    const service = await rig.start({ fs: { ...nodeCopyFs, stat: (path) => path === '/s' || path === '/k.pub' ? { kind: 'file', size: 0, mode: 0o600 } : nodeCopyFs.stat(path) } });
     rig.settings = { ...rig.settings, tools: { mode: 'isolated', ssh: { agentSocket: '/s', publicKeyFile: '/k.pub' } } };
     rig.state.update({ copy: { appliedAt: '2026-12-07T11:00:00.000Z', source: '/x' } });
     expect([stateOf(service, 'copy'), stateOf(service, 'ssh')], 'both done').toEqual(['done', 'done']);
@@ -456,7 +456,7 @@ describe('ssh, copy and the GitHub command', () => {
     expect(() => service.setSsh({ agentSocket: '/s\n', publicKeyFile: '/etc/hosts' }), 'control character').toThrow('control character');
     service.setSsh({ agentSocket: '/run/agent.sock', publicKeyFile: '/etc/hosts' });
     expect(rig.settings.tools, 'stored').toMatchObject({ mode: 'isolated', ssh: { agentSocket: '/run/agent.sock', publicKeyFile: '/etc/hosts' } });
-    expect(stateOf(service, 'ssh'), 'the step is done').toBe('done');
+    expect(stateOf(service, 'ssh'), 'a missing socket needs attention').toBe('open');
   });
 
   it('refuses ssh for a profile that uses the tools of the environment', async () => {
@@ -467,7 +467,7 @@ describe('ssh, copy and the GitHub command', () => {
   it('gives the command with the profile gh folder, quoted for a path with a space and a quote', async () => {
     const rig = new SetupRig();
     const service = await rig.start({ githubConfigDir: () => "/p/it's here/tools/gh" });
-    expect(service.githubInfo().command, 'quoted folder and the insecure storage flag').toBe(`GH_CONFIG_DIR='/p/it'\\''s here/tools/gh' gh auth login --insecure-storage`);
+    expect(service.githubInfo().command, 'quoted folder and the insecure storage flag').toBe(`GH_CONFIG_DIR='/p/it'\\''s here/tools/gh' GIT_CONFIG_GLOBAL='/p/tools/gitconfig' gh auth login --insecure-storage`);
     expect(service.githubInfo().inAppLogin, 'no spawner in this rig').toBe(false);
   });
 

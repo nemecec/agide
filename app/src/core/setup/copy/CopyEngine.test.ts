@@ -90,7 +90,7 @@ describe('preview', () => {
     const p = preview(makeRig());
     expect(p.mcpServers, 'names, transports and marks').toEqual([
       { name: 'leaky', transport: 'sse', marks: ['url-credentials'], existsInTarget: false },
-      { name: 'plain', transport: 'stdio', marks: [], existsInTarget: false },
+      { name: 'plain', transport: 'stdio', marks: ['arguments'], existsInTarget: false },
       { name: 'remote', transport: 'http', marks: ['headers'], existsInTarget: false },
       { name: 'withEnv', transport: 'stdio', marks: ['env'], existsInTarget: false },
     ]);
@@ -185,6 +185,7 @@ describe('preview', () => {
 describe('apply: what is copied', () => {
   it('copies the allow-listed items and nothing else, with owner-only modes and the exec bit kept', () => {
     const r = makeRig();
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     expect(listTree(r.target), 'only the allow-listed names are in the target').toEqual([
       'CLAUDE.md',
@@ -228,6 +229,7 @@ describe('apply: what is copied', () => {
       writeReplace: (path, data, mode) => (writes.push(path), nodeCopyFs.writeReplace(path, data, mode)),
     };
     const r = makeRig({ fs: spy });
+    r.engine.preview({ source: r.source });
     r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] });
     for (const path of reads) expect(/projects|history|credentials|shell-snapshots|plugins\/cache|\/ide\//.test(path), `${path} is not a name that may be read`).toBe(false);
     for (const path of writes) expect(path.startsWith(`${r.target}/`), `${path} lies inside the target`).toBe(true);
@@ -249,6 +251,7 @@ describe('apply: existing files', () => {
     const r = makeRig();
     write(join(r.target, 'CLAUDE.md'), 'mine');
     write(join(r.target, 'skills', 'review', 'SKILL.md'), 'my skill');
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     expect(readFileSync(join(r.target, 'CLAUDE.md'), 'utf8'), 'file kept').toBe('mine');
     expect(readFileSync(join(r.target, 'skills', 'review', 'SKILL.md'), 'utf8'), 'file in a directory kept').toBe('my skill');
@@ -260,6 +263,7 @@ describe('apply: existing files', () => {
   it('overwrites with the replace flag and lists the replaced files as copied and replaced', () => {
     const r = makeRig();
     write(join(r.target, 'CLAUDE.md'), 'mine');
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply({ ...everything(r.source), replace: true });
     expect(readFileSync(join(r.target, 'CLAUDE.md'), 'utf8'), 'file replaced').toBe('# Notes\n');
     expect(result.replaced, 'listed as replaced').toEqual(['CLAUDE.md']);
@@ -273,6 +277,7 @@ describe('apply: existing files', () => {
     mkdirSync(r.target, { recursive: true });
     symlinkSync(outside, join(r.target, 'commands'));
     write(join(r.target, 'agents'), 'a file where a directory should be');
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply({ ...everything(r.source), replace: true });
     expect(existsSync(join(outside, 'a.md')), 'nothing written through the link').toBe(false);
     expect(result.skipped.map((entry) => [entry.path, entry.reason]).sort(), 'both are reported').toEqual([['agents/b.md', 'exists'], ['commands/a.md', 'target-is-a-link']]);
@@ -853,6 +858,7 @@ describe('the source path', () => {
     for (const typed of [viaLink, `${r.home}/x/../.claude`, `${r.source}/`]) {
       expect(r.engine.preview({ source: typed }).source, `${typed} resolves to the real folder`).toBe(r.source);
     }
+    r.engine.preview({ source: viaLink });
     expect(r.engine.apply({ source: viaLink, items: ['CLAUDE.md'], mcpServers: [], replace: false }).source, 'apply resolves too').toBe(r.source);
   });
 
@@ -870,9 +876,11 @@ describe('the source path', () => {
     mkdirSync(join(r.home, 'x'));
     const viaLink = join(r.root, 'link-to-claude');
     symlinkSync(r.source, viaLink);
+    for (const name of ['a.sh', 'b.sh']) write(join(r.source, 'hooks', name), 'hook');
     const command = (text: string) => ({ type: 'command', command: text });
     writeFileSync(join(r.source, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [command(`${r.source}/hooks/a.sh`), command(`${viaLink}/hooks/b.sh`)] }] } }));
     for (const typed of [`${r.home}/x/../.claude`, viaLink]) {
+      r.engine.preview({ source: typed });
       const result = r.engine.apply({ ...everything(typed), replace: true });
       const commands = (JSON.parse(readFileSync(join(r.target, 'settings.json'), 'utf8')) as { hooks: { Stop: { hooks: { command: string }[] }[] } }).hooks.Stop[0]!.hooks.map((entry) => entry.command);
       const spelledAsTyped = typed === viaLink;
@@ -919,6 +927,7 @@ describe('apply: limits', () => {
 describe('apply: settings.json and the hooks paths', () => {
   it('rewrites the paths of the source hooks folder when hooks is copied with settings.json, and leaves other paths and reports them', () => {
     const r = makeRig();
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     const copied = JSON.parse(readFileSync(join(r.target, 'settings.json'), 'utf8')) as { hooks: unknown; statusLine: { command: string }; other: string; env: Record<string, string> };
     expect(JSON.stringify(copied.hooks), 'hook command points into the target').toContain(`${r.target}/hooks/pre.sh --check`);
@@ -931,6 +940,7 @@ describe('apply: settings.json and the hooks paths', () => {
 
   it('rewrites the forms ~/..., $HOME/... and ${HOME}/... of the hooks folder as well as the full path, and counts what is left', () => {
     const r = makeRig();
+    for (const name of ['a.sh', 'b.sh', 'c.sh', 'd.sh']) write(join(r.source, 'hooks', name), 'hook');
     const command = (text: string) => ({ type: 'command', command: text });
     const settings = {
       hooks: {
@@ -940,6 +950,7 @@ describe('apply: settings.json and the hooks paths', () => {
       other: [command('~/.claude-other/hooks/x.sh'), command('$HOME/.claude-other/hooks/y.sh'), command(`${r.source}-other/hooks/z.sh`), command('~/.claude/hooksx/q.sh')],
     };
     writeFileSync(join(r.source, 'settings.json'), JSON.stringify(settings));
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     const copied = readFileSync(join(r.target, 'settings.json'), 'utf8');
     const commands = (JSON.parse(copied) as typeof settings).hooks.Stop[0]!.hooks.map((entry) => entry.command);
@@ -952,7 +963,7 @@ describe('apply: settings.json and the hooks paths', () => {
     ]);
     const other = (JSON.parse(copied) as typeof settings).other.map((entry) => entry.command);
     expect(other, 'a longer name that starts with the source stays').toEqual(['~/.claude-other/hooks/x.sh', '$HOME/.claude-other/hooks/y.sh', `${r.source}-other/hooks/z.sh`, '~/.claude/hooksx/q.sh']);
-    expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'five rewritten; the status line and the longer hooksx name are left and counted').toEqual([5, 2]);
+    expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'status line and longer hooks name need review').toEqual([5, 2]);
     expect(r.engine.preview({ source: r.source }).settings?.sourcePathReferences, 'the preview counts every form before the copy').toBe(7);
   });
 
@@ -961,13 +972,15 @@ describe('apply: settings.json and the hooks paths', () => {
     const elsewhere = tempDir('elsewhere');
     write(join(elsewhere, 'hooks', 'a.sh'), '#!/bin/sh\n');
     write(join(elsewhere, 'settings.json'), JSON.stringify({ a: '~/.claude/hooks/a.sh', b: `${elsewhere}/hooks/a.sh` }));
+    r.engine.preview({ source: elsewhere });
     const result = r.engine.apply({ source: elsewhere, items: ['settings.json', 'hooks'], mcpServers: [], replace: false });
     expect(JSON.parse(readFileSync(join(r.target, 'settings.json'), 'utf8')), 'the home form names another folder and stays').toEqual({ a: '~/.claude/hooks/a.sh', b: `${r.target}/hooks/a.sh` });
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'one rewritten, none left').toEqual([1, 0]);
   });
 
-  it('copies settings.json byte for byte when hooks is not ticked, and reports the places that name the source', () => {
+  it('copies settings.json byte for byte when hooks is not ticked and the profile has no matching hook, and reports the places that name the source', () => {
     const r = makeRig();
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply({ source: r.source, items: ['settings.json'], mcpServers: [], replace: false });
     expect(readFileSync(join(r.target, 'settings.json')).equals(readFileSync(join(r.source, 'settings.json'))), 'identical bytes').toBe(true);
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'none rewritten, two left').toEqual([0, 2]);
@@ -976,6 +989,7 @@ describe('apply: settings.json and the hooks paths', () => {
   it('copies a settings.json that is not JSON as it is', () => {
     const r = makeRig();
     writeFileSync(join(r.source, 'settings.json'), `{ broken ${r.source}/hooks`);
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     expect(readFileSync(join(r.target, 'settings.json'), 'utf8'), 'unchanged text').toBe(`{ broken ${r.source}/hooks`);
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'nothing rewritten, one place reported').toEqual([0, 1]);
@@ -984,6 +998,7 @@ describe('apply: settings.json and the hooks paths', () => {
   it('reports no leftover places when settings.json was skipped because it exists', () => {
     const r = makeRig();
     write(join(r.target, 'settings.json'), '{}');
+    r.engine.preview({ source: r.source });
     const result = r.engine.apply(everything(r.source));
     expect(readFileSync(join(r.target, 'settings.json'), 'utf8'), 'existing settings kept').toBe('{}');
     expect([result.hookPathsRewritten, result.sourcePathReferencesLeft], 'nothing to report').toEqual([0, 0]);
@@ -1029,15 +1044,18 @@ describe('apply: servers merged into .claude.json', () => {
   it('is refused while a session of the profile runs, before any file is written', () => {
     const r = makeRig();
     r.running = true;
+    r.engine.preview({ source: r.source });
     expect(codeOf(() => r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] })), 'refused').toBe('session_running');
     expect(existsSync(r.target), 'no file was written').toBe(false);
     r.running = false;
+    r.engine.preview({ source: r.source });
     expect(codeOf(() => r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] })), 'allowed after the session ended').toBeUndefined();
   });
 
   it('copies files while a session runs when no server is ticked', () => {
     const r = makeRig();
     r.running = true;
+    r.engine.preview({ source: r.source });
     expect(codeOf(() => r.engine.apply(everything(r.source))), 'files do not need the lock').toBeUndefined();
   });
 
@@ -1046,6 +1064,7 @@ describe('apply: servers merged into .claude.json', () => {
     const starting: CopyFs = { ...nodeCopyFs, writeNew: (path, data, mode) => (holder.rig && (holder.rig.running = true), nodeCopyFs.writeNew(path, data, mode)) };
     const r = makeRig({ fs: starting });
     holder.rig = r;
+    r.engine.preview({ source: r.source });
     expect(codeOf(() => r.engine.apply({ ...everything(r.source), mcpServers: ['plain'] })), 'refused at the merge').toBe('session_running');
     expect(existsSync(join(r.target, '.claude.json')), 'no server file was written').toBe(false);
   });

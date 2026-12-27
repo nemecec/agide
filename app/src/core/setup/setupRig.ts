@@ -1,3 +1,4 @@
+import { gitConfigProblem } from '../profile/toolFiles';
 import type { TitleSource } from '../tree/types';
 import type { CommandResult } from '../commands/types';
 import { InMemoryInboxService } from '../inbox/InMemoryInboxService';
@@ -131,11 +132,12 @@ export class SetupRig {
       invoke: this.invoke,
       emit: (event) => this.events.push(event),
       runners: this.runners,
-      toolEnv: () => ({ PATH: '/bin', GH_CONFIG_DIR: '/p/tools/gh' }),
+      gitProblem: (path, expected) => path === '/p/tools/gitconfig' ? undefined : gitConfigProblem(path, expected),
+      toolEnv: () => ({ PATH: '/bin', GH_CONFIG_DIR: '/p/tools/gh', GIT_CONFIG_GLOBAL: '/p/tools/gitconfig' }),
       githubConfigDir: () => '/p/tools/gh',
       loginCwd: () => '/cwd',
       copy: new CopyEngine({ fs: nodeCopyFs, home: '/nowhere', env: {}, now: () => new Date(this.clock), target: () => '/p/claude', others: () => [], hasRunningSession: () => this.running }),
-      fs: nodeCopyFs,
+      fs: { ...nodeCopyFs, stat: (path) => path === '/p/tools/gitconfig' ? { kind: 'file', size: 0, mode: 0o600 } : nodeCopyFs.stat(path) },
       timers: this.timers,
       now: () => new Date(this.clock),
       onError: (error) => this.errors.push(error),

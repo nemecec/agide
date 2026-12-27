@@ -44,7 +44,7 @@ describe('hostRunners', () => {
 
   it('says that gh is missing when no program is found', async () => {
     const runners = hostRunners(() => '/unused');
-    expect(await runners.gh({}), 'not found').toEqual({ ok: false, detail: 'The gh tool was not found on this computer.' });
+    expect(await runners.gh({}), 'not found').toEqual({ detail: 'The gh tool could not complete its sign-in check. Check that it is installed and try Check again.' });
   });
 });
 

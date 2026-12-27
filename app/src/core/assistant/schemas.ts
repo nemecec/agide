@@ -50,7 +50,7 @@ export const assistantStateFileSchema = z.strictObject({
 
 /** The reason carried by assistant.changed and assistant_state. */
 export const assistantBlockedSchema = z.strictObject({
-  reason: z.enum(['hook_transport', 'directory_files', 'directory_writable', 'parent_claude_md', 'no_grant', 'launch_failed', 'stop_failed', 'preferences_missing', 'preferences_moved', 'preferences_leaf', 'preferences_setup']),
+  reason: z.enum(['hook_transport', 'directory_files', 'directory_writable', 'parent_claude_md', 'no_grant', 'launch_failed', 'stop_failed', 'preferences_missing', 'preferences_moved', 'preferences_leaf', 'preferences_setup', 'login_check']),
   paths: z.array(z.string()).exactOptional(),
   command: z.string().exactOptional(),
 });

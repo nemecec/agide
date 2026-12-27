@@ -12,9 +12,10 @@ export function GitStep({ step }: { readonly step: StepStatus }) {
   const [userName, setUserName] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
-  if (step.state === 'done') return <Notice tone="success">The git identity is set. The commits of this profile carry it.</Notice>;
+  if (step.state === 'done' && !editing) return <><Notice tone="success">The git identity is set. The commits of this profile carry it.</Notice><Button onClick={() => setEditing(true)}>Change</Button></>;
 
   const incomplete = userName.trim() === '' || userEmail.trim() === '';
   const save = async (event: FormEvent): Promise<void> => {
@@ -26,6 +27,7 @@ export function GitStep({ step }: { readonly step: StepStatus }) {
     setBusy(false);
     if (!result.ok) return setProblem(result.error.message);
     // Saving a setting raises no setup event, so the status is read again: it resolves the reminder.
+    setEditing(false);
     void refreshSetup();
   };
 

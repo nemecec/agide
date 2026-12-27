@@ -23,12 +23,14 @@ export function SshStep({ step }: { readonly step: StepStatus }) {
   const [agentSocket, setAgentSocket] = useState('');
   const [publicKeyFile, setPublicKeyFile] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
-  if (step.state === 'done')
+  if (step.state === 'done' && !editing)
     return (
       <>
-        <Notice tone="success">An ssh key is set. Git in this profile uses it for ssh addresses.</Notice>
+        <Notice tone="success">An ssh key is configured. The agent must be running and hold this key.</Notice>
+        <Button onClick={() => setEditing(true)}>Change</Button>
         <StandingNotes />
       </>
     );
@@ -43,6 +45,7 @@ export function SshStep({ step }: { readonly step: StepStatus }) {
     const result = await api().invoke('setup_set_ssh', input);
     setBusy(false);
     if (!result.ok) return setProblem(result.error.message);
+    setEditing(false);
     void refreshSetup();
   };
 

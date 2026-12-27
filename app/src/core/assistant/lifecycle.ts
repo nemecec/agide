@@ -24,6 +24,7 @@ const REASONS: Record<AssistantBlocked['reason'], string> = {
   directory_writable: "Other sessions can write the assistant's folder on disk",
   parent_claude_md: "A parent of the assistant's folder holds Claude instructions",
   no_grant: "The assistant needs a connection to the app's tools",
+  login_check: 'The Claude sign-in check had no answer. Try again.',
   stop_failed: "The app could not stop the assistant's session, so that session runs on",
   launch_failed: 'The app could not start the assistant',
 };
@@ -38,7 +39,7 @@ export interface LifecyclePorts {
   readonly preferences: TrustedPreferences;
   readonly directory: string;
   prepareDirectory(): AssistantBlocked | undefined;
-  signedIn(): Promise<boolean>;
+  signedIn(): Promise<boolean | undefined>;
   focus(leafId: NodeId): Promise<void>;
   changed(event: Extract<AssistantEvent, { type: 'assistant.changed' }>): void;
   log(message: string, error?: unknown): void;
@@ -237,9 +238,10 @@ export class AssistantLifecycle {
     this.emit('starting');
     let place: ReturnType<AssistantLifecycle['open']>;
     try { place = this.open(); } catch (error) { if (this.blocked?.reason.startsWith('preferences_')) { await this.endSession(this.ports.registry.current); throw error; } this.ports.log('Cannot open the assistant folder', error); this.emit(this.running() ? 'ready' : 'blocked', this.running() ? undefined : { reason: 'launch_failed' }); throw error instanceof CommandError ? error : new CommandError('failed', REASONS.launch_failed); }
-    let signedIn = false;
+    let signedIn: boolean | undefined;
     try { signedIn = await this.ports.signedIn(); } catch (error) { this.ports.log('Cannot check the assistant login', error); }
     if (!this.active(epoch)) return undefined;
+    if (signedIn === undefined) { this.emit(this.running() ? 'ready' : 'blocked', this.running() ? undefined : { reason: 'login_check' }); throw new CommandError('refused', REASONS.login_check); }
     if (!signedIn) { this.emit(this.running() ? 'ready' : 'signed_out'); throw new CommandError('refused', 'Sign in to Claude to start the assistant'); }
     const blocked = this.ports.prepareDirectory();
     if (blocked) { this.emit(this.running() ? 'ready' : 'blocked', this.running() ? undefined : blocked); throw new CommandError('refused', REASONS[blocked.reason]); }
@@ -400,7 +402,7 @@ export class AssistantLifecycle {
       return { sessionId: current.id, leafId, status: current.status };
     });
   }
-  retryAfterSignIn(): Promise<void> { const epoch = this.epoch; return this.queue(async () => { if (this.ports.offered && this.state.enabled && this.status === 'signed_out') await this.attempt(epoch); }); }
+  retryAfterSignIn(): Promise<void> { const epoch = this.epoch; return this.queue(async () => { if (this.ports.offered && this.state.enabled && (this.status === 'signed_out' || this.blocked?.reason === 'login_check')) await this.attempt(epoch); }); }
   launchRefused(blocked: AssistantBlocked): void { this.refused = blocked; }
   sessionEnded(sessionId: SessionId): void {
     this.ports.registry.clear(sessionId);

@@ -284,17 +284,17 @@ describe('the apply', () => {
     expect(calls(fake, 'setup_copy_apply'), 'nothing sent').toEqual([]);
   });
 
-  it('shows what was copied, skipped and replaced, and says the step is done, also after the status turns done', async () => {
+  it('shows the copy result after the status changes', async () => {
     await mount();
     await preview();
     await click(byTestId('setup-copy-apply')!);
     const result = byTestId('setup-copy-result')!;
-    expect(result.textContent, 'the sentence and the step').toContain('2 entries were copied, 1 skipped, 1 replaced. This step is done.');
+    expect(result.textContent, 'the sentence and the step').toContain('2 entries were copied, 1 skipped, 1 replaced. Review any skipped items');
     expect(byTestId('setup-copy-copied')?.textContent, 'copied list').toContain('skills/a/SKILL.md');
     expect(byTestId('setup-copy-skipped')?.textContent, 'skipped with its reason').toContain('a link that loops');
     expect(byTestId('setup-copy-replaced')?.textContent, 'replaced list').toContain('skills/a/SKILL.md');
     expect(result.textContent, 'rewritten hook paths').toContain('2 paths to the hooks folder');
-    expect(result.textContent, 'references left').toContain('1 place in settings.json still names the source folder');
+    expect(result.textContent, 'references left').toContain('These places name the old folder: settings.json');
     await act(async () => fake.emit({ type: 'setup.changed', status: setupStatus({ copy: { state: 'done' } }) }));
     expect(byTestId('setup-copy-result'), 'the result stays when the step turns done').not.toBeNull();
     expect(byTestId('setup-state')?.textContent, 'the chip is Done').toBe('Done');
@@ -318,10 +318,10 @@ describe('the apply', () => {
     expect(byTestId('setup-copy-result')?.textContent, 'the lists are cut').toContain('The lists are cut');
   });
 
-  it('shows what was done and no form for a done step that was not copied in this view', async () => {
+  it('offers another copy for a completed step', async () => {
     await mount({}, setupStatus({ copy: { state: 'done' } }));
-    expect(byTestId('setup-step')?.textContent, 'done text').toContain('Settings were copied from a Claude folder.');
-    expect(document.querySelector('form'), 'no form').toBeNull();
+    expect(byTestId('setup-step')?.textContent, 'done text').toContain('Settings were copied. You can copy more items below.');
+    expect(document.querySelector('form'), 'copy remains available').not.toBeNull();
   });
 });
 
@@ -343,4 +343,141 @@ it.each(['radio', 'path'] as const)('discards a pending preview when the source 
   await preview();
   await click(byTestId('setup-copy-apply')!);
   expect(calls(fake, 'setup_copy_apply')).toEqual([expect.objectContaining({ source })]);
+});
+
+describe('copy recovery', () => {
+  it('keeps an empty copy visible with the selection form and retry advice', async () => {
+    await mount({ setup_copy_apply: resultOf({ copied: [], replaced: [], hookPathsRewritten: 0 }) });
+    await preview();
+    await click(byTestId('setup-copy-apply')!);
+    expect(byTestId('setup-copy-result')?.textContent).toContain('Nothing copied');
+    expect(byTestId('setup-copy-result')?.textContent).not.toContain('This step is done');
+    expect(byTestId('setup-copy-preview')).not.toBeNull();
+  });
+  it('submits the typed source when preview resolves a link', async () => {
+    await mount({ setup_copy_preview: previewOf({ source: '/resolved/claude', typedSource: '/home/me/.claude' }) });
+    await preview();
+    await click(byTestId('setup-copy-apply')!);
+    expect((calls(fake, 'setup_copy_apply')[0] as { source: string }).source).toBe('/home/me/.claude');
+  });
+});
+
+it('refreshes only the settings link and preserves ticks made during the refresh', async () => {
+  const linked = previewOf({ outsideLinks: [...outsideLinks, { id: 'settings.json', item: 'settings.json', name: 'settings.json', targetDir: '/elsewhere' }] });
+  await mount({ setup_copy_preview: linked }); await preview();
+  await click(box('setup-copy-link-skills/shared'));
+  expect(calls(fake, 'setup_copy_preview')).toHaveLength(1);
+  let finish!: (value: CopyPreview) => void;
+  fake.respond('setup_copy_preview', () => new Promise<CopyPreview>((resolve) => { finish = resolve; }));
+  await click(box('setup-copy-link-settings.json'));
+  expect(box('setup-copy-apply').textContent).toBe('Reading…');
+  await click(box('setup-copy-item-commands'));
+  await act(async () => finish(linked));
+  expect(ticked('setup-copy-item-commands')).toBe(true);
+  expect(calls(fake, 'setup_copy_preview').at(-1)).toEqual({ source: linked.source, outsideLinks: ['skills/shared', 'settings.json'] });
+});
+it('keeps the checklist after a linked preview failure', async () => {
+  await mount({ setup_copy_preview: previewOf({ outsideLinks: [{ id: 'settings.json', item: 'settings.json', name: 'settings.json', targetDir: '/elsewhere' }] }) }); await preview();
+  fake.respond('setup_copy_preview', { ok: false, error: { code: 'failed', message: 'Cannot read the linked file.' } });
+  await click(box('setup-copy-link-settings.json'));
+  expect(byTestId('setup-copy-preview')).not.toBeNull();
+  expect(document.body.textContent).toContain('Cannot read the linked file.');
+});
+it('clears a successful result before a refused copy', async () => {
+  await mount(); await preview(); await click(box('setup-copy-apply'));
+  expect(byTestId('setup-copy-result')).not.toBeNull();
+  fake.respond('setup_copy_apply', { ok: false, error: { code: 'failed', message: 'Copy refused.' } });
+  await click(box('setup-copy-apply'));
+  expect(byTestId('setup-copy-result')).toBeNull();
+  expect(document.body.textContent).toContain('Copy refused.');
+});
+
+it('explains how to copy missing files with settings again', async () => {
+  await mount({ setup_copy_apply: resultOf({ missingHookFiles: ['hooks/a.sh'] }) }); await preview(); await click(box('setup-copy-apply'));
+  expect(byTestId('setup-copy-result')?.textContent).toContain('Copy settings.json and these files together from here with Replace what exists');
+  expect(byTestId('setup-copy-result')?.textContent).toContain('hooks/a.sh');
+});
+it('refreshes a settings link selected during a copy', async () => {
+  const linked = previewOf({ outsideLinks: [{ id: 'settings.json', item: 'settings.json', name: 'settings.json', targetDir: '/elsewhere' }] });
+  await mount({ setup_copy_preview: linked }); await preview();
+  let finish!: (value: CopyResult) => void;
+  fake.respond('setup_copy_apply', () => new Promise<CopyResult>((resolve) => { finish = resolve; }));
+  await click(box('setup-copy-apply'));
+  await click(box('setup-copy-link-settings.json'));
+  await act(async () => finish(resultOf()));
+  expect(calls(fake, 'setup_copy_preview').at(-1)).toEqual({ source: linked.source, outsideLinks: ['settings.json'] });
+});
+it('gives manual advice without a missing-file claim', async () => {
+  await mount({ setup_copy_apply: resultOf({ sourcePathPlaces: ['settings.json.statusLine.command'] }) }); await preview(); await click(box('setup-copy-apply'));
+  expect(byTestId('setup-copy-result')?.textContent).toContain('settings.json.statusLine.command');
+  expect(byTestId('setup-copy-result')?.textContent).toContain('Change them by hand');
+  expect(byTestId('setup-copy-result')?.textContent).not.toContain('Files are missing');
+});
+
+it.each(['radio', 'path'] as const)('discards the refresh of a settings link when the source changes through %s', async (change) => {
+  const linked = previewOf({ outsideLinks: [{ id: 'settings.json', item: 'settings.json', name: 'settings.json', targetDir: '/elsewhere' }] });
+  await mount({ setup_copy_preview: linked }); await preview();
+  let finish!: (value: CopyPreview) => void;
+  fake.respond('setup_copy_preview', () => new Promise<CopyPreview>((resolve) => { finish = resolve; }));
+  await click(box('setup-copy-link-settings.json'));
+  if (change === 'radio') await click(document.querySelectorAll<HTMLElement>('[data-testid="setup-copy-source"]')[1]!);
+  else await setValue(document.querySelector<HTMLInputElement>('input.ui-input')!, '/another/claude');
+  await act(async () => finish(linked));
+  expect(byTestId('setup-copy-preview'), 'the checklist of the earlier source stays away').toBeNull();
+  fake.respond('setup_copy_preview', previewOf());
+  await preview();
+  expect(byTestId('setup-copy-preview')).not.toBeNull();
+});
+
+it('keeps the source while a copy runs', async () => {
+  const sources = () => [...document.querySelectorAll<HTMLElement>('[data-testid="setup-copy-source"]')].map((entry) => entry.getAttribute('aria-checked'));
+  await mount(); await preview();
+  const chosen = sources();
+  let finish!: (value: CopyResult) => void;
+  fake.respond('setup_copy_apply', () => new Promise<CopyResult>((resolve) => { finish = resolve; }));
+  await click(box('setup-copy-apply'));
+  await click(document.querySelectorAll<HTMLElement>('[data-testid="setup-copy-source"]')[1]!);
+  expect(sources(), 'the choice while the copy runs').toEqual(chosen);
+  await act(async () => finish(resultOf()));
+});
+
+
+it('filters choices against the refreshed preview and displays its names', async () => {
+  const link = { id: 'settings.json', item: 'settings.json' as const, name: 'settings.json', targetDir: '/elsewhere' };
+  await mount({ setup_copy_preview: previewOf({ outsideLinks: [...outsideLinks, link] }) }); await preview();
+  await click(box('setup-copy-link-skills/shared'));
+  await click(box('setup-copy-server-notes'));
+  fake.respond('setup_copy_preview', previewOf({ items: previewOf().items.filter((item) => item.id === 'settings.json'), mcpServers: [], outsideLinks: [link], settings: { envNames: [{ name: 'PAGER', secretLike: false }], unreadable: false, sourcePathReferences: 0 } }));
+  await click(box('setup-copy-link-settings.json'));
+  expect(byTestId('setup-copy-env')?.textContent).toContain('PAGER');
+  await click(box('setup-copy-apply'));
+  expect(calls(fake, 'setup_copy_apply')).toEqual([expect.objectContaining({ items: ['settings.json'], mcpServers: [], outsideLinks: ['settings.json'] })]);
+});
+it('reads again when the settings link changes during a refresh', async () => {
+  const linked = previewOf({ outsideLinks: [{ id: 'settings.json', item: 'settings.json', name: 'settings.json', targetDir: '/elsewhere' }] });
+  await mount({ setup_copy_preview: linked }); await preview();
+  let finish!: (value: CopyPreview) => void;
+  fake.respond('setup_copy_preview', () => new Promise<CopyPreview>((resolve) => { finish = resolve; }));
+  await click(box('setup-copy-link-settings.json'));
+  await click(box('setup-copy-link-settings.json'));
+  fake.respond('setup_copy_preview', linked);
+  await act(async () => finish(linked));
+  expect(calls(fake, 'setup_copy_preview')).toHaveLength(3);
+  expect(calls(fake, 'setup_copy_preview').at(-1)).toEqual({ source: linked.source, outsideLinks: [] });
+});
+it('discards a pending preview when another-folder text changes twice', async () => {
+  await mount();
+  await setValue(document.querySelector<HTMLInputElement>('input.ui-input')!, '/first/folder');
+  let finish!: (value: CopyPreview) => void;
+  fake.respond('setup_copy_preview', () => new Promise<CopyPreview>((resolve) => { finish = resolve; }));
+  await preview();
+  await setValue(document.querySelector<HTMLInputElement>('input.ui-input')!, '/second/folder');
+  await act(async () => finish(previewOf()));
+  expect(byTestId('setup-copy-preview')).toBeNull();
+});
+it('clears the copy result on a fresh preview', async () => {
+  await mount(); await preview(); await click(box('setup-copy-apply'));
+  expect(byTestId('setup-copy-result')).not.toBeNull();
+  await preview();
+  expect(byTestId('setup-copy-result')).toBeNull();
 });

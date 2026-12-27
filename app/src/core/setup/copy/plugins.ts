@@ -17,6 +17,7 @@ function marketplaceSource(entry: unknown): { readonly source: string } | { read
   const source = isObject(entry) ? entry['source'] : undefined;
   if (!isObject(source)) return { note: 'The source of this marketplace is not recorded.' };
   const kind = source['source'];
+  if (['github', 'git', 'url'].includes(String(kind)) && ['ref', 'path', 'headers'].some((key) => Object.hasOwn(source, key))) return { note: 'This source has a revision, path or headers that the command does not preserve. Add this marketplace by hand with those options.' };
   if (kind === 'github' && typeof source['repo'] === 'string' && GITHUB_REPO.test(source['repo'])) return { source: source['repo'] };
   if ((kind === 'git' || kind === 'url') && typeof source['url'] === 'string') {
     const text = source['url'];

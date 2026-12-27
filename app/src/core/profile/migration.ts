@@ -5,7 +5,7 @@ import { ensureDir, sleepSync, writeFileAtomic } from './fsio';
 import { profilePaths, rootPaths, type ProfilePaths } from './paths';
 import { defaultSettings } from './schemas';
 import { processLiveness } from './registryStatus';
-import { renderGitConfig, renderSshConfig } from './toolFiles';
+import { renderGitConfig, updateGitConfig, renderSshConfig } from './toolFiles';
 import { DEFAULT_PROFILE_ID, type ProfileDefinition, type ProfileSettings } from './types';
 
 export type MigrationResult =
@@ -139,7 +139,7 @@ function migrate(options: MigrationOptions): void {
 function writeOwnFolders(settings: ProfileSettings, paths: ProfilePaths, stage: string): void {
   const staged = (path: string): string => join(stage, relative(paths.dir, path));
   for (const dir of [paths.claude, paths.tools.gh, paths.tools.docker, dirname(paths.tools.awsConfig)]) ensureDir(staged(dir));
-  writeFileAtomic(staged(paths.tools.gitconfig), renderGitConfig(settings, paths));
+  writeFileAtomic(staged(paths.tools.gitconfig), updateGitConfig('', renderGitConfig(settings, paths)));
   writeFileAtomic(staged(paths.tools.sshConfig), renderSshConfig(settings, paths));
 }
 

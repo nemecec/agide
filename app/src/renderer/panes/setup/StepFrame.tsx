@@ -15,7 +15,7 @@ const STATE_TONES: Readonly<Record<StepStatus['state'], Tone>> = { done: 'succes
 /**
  * The frame of every step view: the title with a state chip, the sentence of what the step does, the body of the step, and
  * the footer actions that apply. "Skip this step" dismisses the step's reminder, as Done does on the inbox card. "Check
- * again" runs the tool check of the login and GitHub steps. A done step has no action.
+ * again" runs the tool check of the login and GitHub steps. A completed step can repeat its tool check.
  */
 export function StepFrame({ step, children }: { readonly step: StepStatus; readonly children: ReactNode }) {
   const heading = useId();
@@ -41,7 +41,7 @@ export function StepFrame({ step, children }: { readonly step: StepStatus; reado
     else setProblem(result.error.message);
   };
 
-  const checkable = !done && CHECKABLE.includes(step.id);
+  const checkable = CHECKABLE.includes(step.id) && (!done || step.detail !== undefined);
   return (
     <section className="setup-step" data-testid="setup-step" data-step={step.id} data-state={step.state} aria-labelledby={heading}>
       <header className="setup-step-head">
@@ -51,10 +51,10 @@ export function StepFrame({ step, children }: { readonly step: StepStatus; reado
         <Chip tone={STATE_TONES[step.state]} {...(done ? { icon: TONE_ICONS.success.icon } : {})} label={STATE_WORDS[step.state]} data-testid="setup-state" />
       </header>
       <Hint className="setup-step-summary">{stepSummary(step.id)}</Hint>
-      {step.detail === undefined || done ? null : <Notice tone="info">{step.detail}</Notice>}
+      {step.detail === undefined ? null : <Notice tone="info">{step.detail}</Notice>}
       <div className="setup-step-body">{children}</div>
       {problem === undefined ? null : <Notice tone="danger">{problem}</Notice>}
-      {done || (!canSkip(step) && !checkable) ? null : (
+      {!canSkip(step) && !checkable ? null : (
         <footer className="setup-step-footer">
           {canSkip(step) ? (
             <Button variant="quiet" data-testid="setup-skip" loading={busy === 'skip'} disabled={busy !== undefined} focusableWhenDisabled onClick={() => void skip()}>

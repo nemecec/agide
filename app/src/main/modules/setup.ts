@@ -9,7 +9,7 @@ import { hostTools } from '../../core/isolation/hostTools';
 import { profileEnv, profilePaths, ProfileError, type ProfileService } from '../../core/profile/index';
 import { defaultSessionCwd, resolveClaudeBinary, type SessionService } from '../../core/session/index';
 import {
-  COPY_ITEM_IDS,
+  COPY_ITEM_IDS, COPY_MAX_FILES,
   CHECKED_STEPS,
   CopyEngine,
   CopyError,
@@ -287,11 +287,11 @@ export function init(ctx: ModuleContext, deps: { tree: TreeService; inbox: Inbox
       id: 'setup_copy_preview',
       title: 'Preview the copy',
       description: 'Names what a Claude folder offers for copying: items, environment variable names, servers, marketplaces and plugins. No value is returned.',
-      input: z.strictObject({ source: z.string().min(1).max(4096) }),
+      input: z.strictObject({ source: z.string().min(1).max(4096), outsideLinks: z.array(z.string().min(1).max(4200)).max(COPY_MAX_FILES).default([]) }),
       ui: false,
       mcp: false,
       mcpExempt: exempt,
-      run: (input) => guarded(() => service.copyPreview(input.source)),
+      run: (input) => guarded(() => service.copyPreview(input.source, input.outsideLinks)),
     }),
     ctx.commands.register({
       id: 'setup_copy_apply',
@@ -301,7 +301,7 @@ export function init(ctx: ModuleContext, deps: { tree: TreeService; inbox: Inbox
         source: z.string().min(1).max(4096),
         items: z.array(z.enum(COPY_ITEM_IDS)).max(COPY_ITEM_IDS.length),
         mcpServers: z.array(z.string().min(1).max(200)).max(200),
-        outsideLinks: z.array(z.string().min(1).max(4200)).max(200).default([]),
+        outsideLinks: z.array(z.string().min(1).max(4200)).max(COPY_MAX_FILES).default([]),
         replace: z.boolean().default(false),
       }),
       ui: false,

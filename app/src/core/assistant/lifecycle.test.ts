@@ -216,7 +216,7 @@ describe('assistant lifecycle', () => {
 
   it('handles login errors, focus errors and an unclassified launch refusal with fixed answers', async () => {
     const r = rig(); r.signedIn.mockRejectedValueOnce(new Error('login internals'));
-    expect((await r.lifecycle.enable()).status, 'login exception means signed out').toBe('signed_out');
+    expect(await r.lifecycle.enable(), 'login check has no answer').toMatchObject({ status: 'blocked', blocked: { reason: 'login_check' } });
     const ready = await r.lifecycle.enable(); r.focus.mockRejectedValueOnce(new Error('focus internals'));
     await expect(r.lifecycle.resume('former'), 'focus failure cannot expose internals').rejects.toThrow(PRESENT_LEAF_TEXT);
     expect(r.sessions.get(ready.state.sessionId!)?.status, 'focus failure keeps process').toBe('idle');
@@ -648,4 +648,10 @@ it('reconciles an interrupted identity handoff at disabled startup without launc
   expect(r.rows.pendingRecovery(), 'off startup clears completed journal').toBeUndefined();
   expect(r.store.get().state.enabled, 'off startup preserves disabled setting').toBe(false);
   expect(create, 'off startup launches no session').not.toHaveBeenCalled();
+});
+
+it('says that a failed login check had no answer', async () => {
+  const r = rig(); await r.lifecycle.enable();
+  r.signedIn.mockRejectedValueOnce(new Error('unavailable'));
+  await expect(r.lifecycle.restart()).rejects.toThrow('check had no answer');
 });

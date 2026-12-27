@@ -83,7 +83,7 @@ describe('the words of the preview', () => {
   it('says that a server with environment variables, headers or credentials in its address may hold secrets', () => {
     expect(serverMarks(server('a')), 'no marks').toBeUndefined();
     expect(serverMarks(server('a', { marks: ['env'] })), 'environment').toBe('may hold secrets (environment variables)');
-    expect(serverMarks(server('a', { marks: ['headers', 'url-credentials'] })), 'headers and address').toBe('may hold secrets (headers, credentials in the address)');
+    expect(serverMarks(server('a', { marks: ['headers', 'url-credentials'] })), 'headers and address').toBe('may hold secrets (headers, credentials in an address)');
     expect(serverNote(server('a', { transport: 'http', marks: ['headers'], existsInTarget: true })), 'transport, marks and presence').toBe('http, may hold secrets (headers), already in this profile');
     expect(serverNote(server('a', { transport: 'unknown' })), 'unknown transport').toBe('unknown transport');
   });

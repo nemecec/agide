@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readOwnJsonObject } from '../../claudefs/claudeJson';
 import { dirname, join } from 'node:path';
 import { CLAUDE_JSON_MAX_BYTES, claudeJsonPath, isSafeServerName, mcpServersOf, previewServer, readJsonObject } from './claudeJson';
@@ -51,11 +52,12 @@ export type CopyApplyResult = CopyResult & { readonly appliedAt: string; readonl
 const cap = <T>(list: readonly T[]): T[] => list.slice(0, RESULT_LIST_MAX);
 
 /**
- * The one-time copy from a Claude folder into the profile's own (0052 section 6). Only the names of `COPY_ITEM_IDS`, the
+ * The copy from a Claude folder into the profile's own (0052 section 6). Only the names of `COPY_ITEM_IDS`, the
  * `mcpServers` of the source's `.claude.json` and the two plugin lists are read; nothing else of the source is touched,
  * and nothing is written outside the target folder.
  */
 export class CopyEngine {
+  private previewSource: { typed: string; real: string; settingsPresent: boolean; settingsReal: string | undefined; settingsHash: string | undefined } | undefined;
   constructor(private readonly deps: CopyEngineDeps) {}
 
   private get sourceDeps(): SourceDeps {
@@ -73,7 +75,7 @@ export class CopyEngine {
     return { sources: target === undefined ? [] : listSources(this.sourceDeps, target, this.deps.others()) };
   }
 
-  /** The real path of the source. Links and `..` are resolved here, and this path is the one used from now on. */
+  /** The real path of the source. Links and `..` are resolved for reads; the typed path also participates in rewriting. */
   private resolveSource(source: string, target: string): string {
     const { fs } = this.deps;
     if (!source.startsWith('/')) throw new CopyError('invalid', 'the source must be an absolute path');
@@ -109,15 +111,17 @@ export class CopyEngine {
     return { id: link.id, item: link.item, name: link.name, targetDir: displayFolder(fs, home, folder), ...(link.refused ? { refused: 'sensitive' as const } : {}) };
   }
 
-  preview(input: { readonly source: string }): CopyPreview {
+  preview(input: { readonly source: string; readonly outsideLinks?: readonly string[] }): CopyPreview {
     const { fs, home } = this.deps;
     const target = this.requireTarget();
     const source = this.resolveSource(input.source, target);
-    const rules = this.rules(source, new Set());
+    const rules = this.rules(source, new Set(input.outsideLinks ?? []));
 
     const items: CopyItemPreview[] = [];
     const outsideLinks: OutsideLink[] = [];
     let settings: CopyPreview['settings'];
+    let settingsReal: string | undefined;
+    let settingsHash: string | undefined;
     for (const id of COPY_ITEM_IDS) {
       const resolved = fs.stat(join(source, id));
       const present = fs.lstat(join(source, id)) !== undefined;
@@ -135,7 +139,10 @@ export class CopyEngine {
         overLimit: walked.overLimit,
       });
       if (id === 'settings.json' && walked.files.length === 1) {
-        const text = readText(fs, join(source, id), SETTINGS_MAX_BYTES);
+        settingsReal = walked.files[0]!.abs;
+        const bytes = readBytes(fs, settingsReal, SETTINGS_MAX_BYTES);
+        const text = bytes?.toString('utf8');
+        settingsHash = bytes === undefined ? undefined : createHash('sha256').update(bytes).digest('hex');
         if (text !== undefined) settings = previewSettings(text, this.spellings(source, input.source));
       }
     }
@@ -146,11 +153,13 @@ export class CopyEngine {
     const mcpServers = Object.keys(servers)
       .filter(isSafeServerName)
       .sort()
-      .map((name) => previewServer(name, servers[name], targetServers.has(name)));
+      .map((name) => previewServer(name, servers[name], targetServers.has(name), this.spellings(source, input.source)));
 
     const lists = listPlugins(fs, source, target);
+    this.previewSource = { typed: input.source, real: source, settingsPresent: items.some((item) => item.id === 'settings.json'), settingsReal, settingsHash };
     return {
       source,
+      typedSource: input.source,
       target,
       items,
       ...(settings === undefined ? {} : { settings }),
@@ -173,6 +182,7 @@ export class CopyEngine {
     const { fs, home } = this.deps;
     const target = this.requireTarget();
     const source = this.resolveSource(input.source, target);
+    if (this.previewSource !== undefined && (input.source !== this.previewSource.typed || source !== this.previewSource.real)) throw new CopyError('invalid', 'the source link changed; preview the folder again before copying');
     const items = [...new Set(input.items)];
     const ticked = [...new Set(input.outsideLinks ?? [])];
     const names = [...new Set(input.mcpServers)];
@@ -185,6 +195,15 @@ export class CopyEngine {
     const rules = this.rules(source, new Set(ticked));
     const walks = items.map((id) => ({ id, walked: walkItem(fs, source, id, rules) }));
     this.checkTicked(source, items, ticked, walks.flatMap(({ walked }) => walked.outsideLinks));
+    const settingsFile = walks.find(({ id }) => id === 'settings.json')?.walked.files[0];
+    const settingsTarget = fs.lstat(join(target, 'settings.json'));
+    const writesSettings = settingsFile !== undefined && (settingsTarget === undefined || (input.replace && settingsTarget.kind === 'file'));
+
+    const settingsData = settingsFile === undefined ? undefined : readBytes(fs, settingsFile.abs, SETTINGS_MAX_BYTES);
+    if (writesSettings && (settingsData !== undefined || this.previewSource?.settingsHash !== undefined)) {
+      if (this.previewSource?.settingsHash === undefined) throw new CopyError('invalid', 'settings.json is not copied because its environment names have not been previewed; read again before copying');
+      if (settingsFile?.abs !== this.previewSource?.settingsReal || settingsData === undefined || createHash('sha256').update(settingsData).digest('hex') !== this.previewSource?.settingsHash) throw new CopyError('invalid', 'the settings file path or content changed; read again before copying');
+    }
     const files = walks.reduce((sum, { walked }) => sum + walked.files.length, 0);
     const bytes = walks.reduce((sum, { walked }) => sum + walked.bytes, 0);
     if (walks.some(({ walked }) => walked.overLimit) || files > COPY_MAX_FILES || bytes > COPY_MAX_BYTES) {
@@ -199,26 +218,33 @@ export class CopyEngine {
     const copied: string[] = [];
     const replaced: string[] = [];
     const skipped: SkippedEntry[] = walks.flatMap(({ walked }) => walked.skipped);
+    if (items.includes('settings.json') && this.previewSource?.settingsPresent && fs.lstat(join(source, 'settings.json')) === undefined) skipped.push({ path: 'settings.json', reason: 'missing-source' });
     let hookPathsRewritten = 0;
     let sourcePathReferencesLeft = 0;
+    let sourcePathPlaces: readonly string[] = [];
+    const missingHookFiles = new Set<string>();
 
     fs.ensureDir(target);
-    const rewriteHooks = items.includes('settings.json') && items.includes('hooks');
     const spellings = this.spellings(source, input.source);
-    for (const { walked } of walks) {
+    for (const { walked } of [...walks].sort((a, b) => Number(a.id === 'settings.json') - Number(b.id === 'settings.json'))) {
       for (const file of walked.files) {
-        const data = file.rel === 'settings.json' ? this.settingsBytes(file, spellings, target, rewriteHooks) : { bytes: fs.readFile(file.abs) };
+        const missing = new Set<string>();
+        const data = file.rel === 'settings.json' ? this.settingsBytes(settingsData, spellings, source, target, missing) : { bytes: fs.readFile(file.abs) };
         if (data.bytes === undefined) {
           skipped.push({ path: file.rel, reason: 'unreadable' });
           continue;
         }
-        const outcome = this.writeFile(target, file, data.bytes, input.replace);
+        const outcome = file.rel === 'settings.json' && !writesSettings
+          ? (input.replace && settingsTarget?.kind === 'symlink' ? 'target-is-a-link' : 'exists')
+          : this.writeFile(target, file, data.bytes, input.replace);
         if (outcome === 'written' || outcome === 'replaced') {
           copied.push(file.rel);
           if (outcome === 'replaced') replaced.push(file.rel);
           if (file.rel === 'settings.json' && 'rewrite' in data && data.rewrite !== undefined) {
+            for (const path of missing) missingHookFiles.add(path);
             hookPathsRewritten = data.rewrite.hookPathsRewritten;
             sourcePathReferencesLeft = data.rewrite.sourcePathReferencesLeft;
+            sourcePathPlaces = data.rewrite.sourcePathPlaces;
           }
         } else {
           skipped.push({ path: file.rel, reason: outcome });
@@ -251,6 +277,8 @@ export class CopyEngine {
       skipped: cap(skipped),
       replaced: cap(replaced),
       sourcePathReferencesLeft,
+      sourcePathPlaces: cap(sourcePathPlaces),
+      missingHookFiles: cap([...missingHookFiles]),
       hookPathsRewritten,
       truncated: copied.length > RESULT_LIST_MAX || skipped.length > RESULT_LIST_MAX || replaced.length > RESULT_LIST_MAX,
       appliedAt: this.deps.now().toISOString(),
@@ -290,11 +318,26 @@ export class CopyEngine {
     return picked;
   }
 
-  private settingsBytes(file: WalkedFile, spellings: readonly string[], target: string, rewriteHooks: boolean): { bytes: Buffer | undefined; rewrite?: ReturnType<typeof rewriteSettings> } {
-    const text = readText(this.deps.fs, file.abs, SETTINGS_MAX_BYTES);
-    if (text === undefined) return { bytes: undefined };
-    const rewrite = rewriteSettings(text, spellings, target, rewriteHooks);
-    return { bytes: Buffer.from(rewrite.text), rewrite };
+  private settingsBytes(bytes: Buffer | undefined, spellings: readonly string[], source: string, target: string, missing: Set<string>): { bytes: Buffer | undefined; rewrite?: ReturnType<typeof rewriteSettings> } {
+    if (bytes === undefined) return { bytes: undefined };
+    const rewrite = rewriteSettings(bytes.toString('utf8'), spellings, target, true, (suffix) => {
+      const relative = `hooks${suffix}`.replace(/\/[*?].*$/, '');
+      if (relative.split('/').some((part) => part === '..') || /[$`{}]/.test(relative)) return false;
+      let path = target;
+      for (const part of relative.split('/')) {
+        if (part === '') continue;
+        path = join(path, part);
+        const info = this.deps.fs.lstat(path);
+        if (info === undefined) { if (this.deps.fs.stat(join(source, relative))?.kind === 'file') missing.add(relative); return false; }
+        if (!['file', 'directory'].includes(info.kind)) return false;
+      }
+      return (this.deps.fs.lstat(path)?.kind === 'file' || (/\/[*?]/.test(suffix) && this.deps.fs.lstat(path)?.kind === 'directory'));
+    });
+    const repairable = rewriteSettings(bytes.toString('utf8'), spellings, target, true, (suffix) => {
+      const relative = `hooks${suffix}`.replace(/\/[*?].*$/, '');
+      return missing.has(relative);
+    });
+    return { bytes: rewrite.hookPathsRewritten === 0 ? bytes : Buffer.from(rewrite.text), rewrite: { ...rewrite, sourcePathPlaces: rewrite.sourcePathPlaces.filter((place) => repairable.sourcePathPlaces.includes(place)) } };
   }
 
   /** Writes one file below the target. Directories on the way must be real directories of the target. */
@@ -320,8 +363,9 @@ export class CopyEngine {
   }
 }
 
-function readText(fs: CopyFs, path: string, maxBytes: number): string | undefined {
+function readBytes(fs: CopyFs, path: string, maxBytes: number): Buffer | undefined {
   const info = fs.stat(path);
   if (info?.kind !== 'file' || info.size > maxBytes) return undefined;
-  return fs.readFile(path)?.toString('utf8');
+  const bytes = fs.readFile(path);
+  return bytes !== undefined && bytes.length <= maxBytes ? bytes : undefined;
 }

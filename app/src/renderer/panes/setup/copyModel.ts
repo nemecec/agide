@@ -28,10 +28,19 @@ export function defaultChoice(preview: CopyPreview): CopyChoice {
   return { items: preview.items.filter((item) => !item.existsInTarget && !item.overLimit).map((item) => item.id), servers: [], outsideLinks: [], replace: false };
 }
 
+export function refreshedChoice(preview: CopyPreview, choice: CopyChoice): CopyChoice {
+  return {
+    ...choice,
+    items: choice.items.filter((id) => preview.items.some((item) => item.id === id && !item.overLimit)),
+    servers: choice.servers.filter((name) => preview.mcpServers.some((server) => server.name === name)),
+    outsideLinks: choice.outsideLinks.filter((id) => tickableLinkIds(preview).includes(id)),
+  };
+}
+
 export const toggle = <T,>(list: readonly T[], value: T, on: boolean): T[] => (on ? (list.includes(value) ? [...list] : [...list, value]) : list.filter((candidate) => candidate !== value));
 
-export function applyInput(source: string, choice: CopyChoice): CopyApplyInput {
-  return { source, items: [...choice.items], mcpServers: [...choice.servers], outsideLinks: [...choice.outsideLinks], replace: choice.replace };
+export function applyInput(source: string | CopyPreview, choice: CopyChoice): CopyApplyInput {
+  return { ...(typeof source === 'string' ? { source } : { source: source.typedSource ?? source.source }), items: [...choice.items], mcpServers: [...choice.servers], outsideLinks: [...choice.outsideLinks], replace: choice.replace };
 }
 
 const kb = (bytes: number): string => (bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`);
@@ -45,7 +54,7 @@ export function itemNote(item: CopyItemPreview): string {
   return parts.join(', ');
 }
 
-const MARK_WORDS: Readonly<Record<McpMark, string>> = { env: 'environment variables', headers: 'headers', 'url-credentials': 'credentials in the address' };
+const MARK_WORDS: Readonly<Record<McpMark, string>> = { env: 'environment variables', headers: 'headers', 'url-credentials': 'credentials in an address', arguments: 'arguments, not inspected', 'source-path': 'paths into the source folder' };
 
 /** The plain words of a server's marks. A server without marks has none. */
 export function serverMarks(server: McpServerPreview): string | undefined {
@@ -62,10 +71,11 @@ export function serverNote(server: McpServerPreview): string {
 
 export function referencesSentence(count: number): string | undefined {
   if (count <= 0) return undefined;
-  return `${count} ${count === 1 ? 'place in settings.json names' : 'places in settings.json name'} the source folder. They stay as they are unless that folder is copied too.`;
+  return `${count} ${count === 1 ? 'place in settings.json names' : 'places in settings.json name'} the source folder. Available hook files copied with settings.json can be updated; review the other references by hand.`;
 }
 
 const SKIP_WORDS: Readonly<Record<SkipReason, string>> = {
+  'missing-source': 'the source file is missing',
   exists: 'already in this profile',
   'not-a-regular-file': 'not a regular file',
   'missing-target': 'the link leads nowhere',

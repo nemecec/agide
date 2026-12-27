@@ -67,7 +67,7 @@ export type AssistantStatus = 'off' | 'starting' | 'ready' | 'signed_out' | 'ove
 
 /** Why the assistant did not start; `paths` for the three reasons about directories and files. */
 export interface AssistantBlocked {
-  readonly reason: 'hook_transport' | 'directory_files' | 'directory_writable' | 'parent_claude_md' | 'no_grant' | 'launch_failed' | 'stop_failed' | 'preferences_missing' | 'preferences_moved' | 'preferences_leaf' | 'preferences_setup';
+  readonly reason: 'hook_transport' | 'directory_files' | 'directory_writable' | 'parent_claude_md' | 'no_grant' | 'launch_failed' | 'stop_failed' | 'preferences_missing' | 'preferences_moved' | 'preferences_leaf' | 'preferences_setup' | 'login_check';
   readonly paths?: readonly string[];
   /** The registry's forget command, with `directory_writable` when a stored row refuses. */
   readonly command?: string;

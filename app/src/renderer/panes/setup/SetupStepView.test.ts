@@ -328,6 +328,24 @@ describe('the ssh step', () => {
     expect(document.querySelector('[role="alert"]')?.textContent, 'refusal').toBe('the public key file does not exist');
     await act(async () => fake.emit({ type: 'setup.changed', status: setupStatus({ ssh: { state: 'done' } }) }));
     expect(document.querySelector('form'), 'no form once done').toBeNull();
-    expect(byTestId('setup-step')?.textContent, 'what was done').toContain('An ssh key is set');
+    expect(byTestId('setup-step')?.textContent, 'configured key').toContain('An ssh key is configured');
   });
+});
+
+describe('changing configured settings', () => {
+  it.each(['git', 'ssh'] as const)('opens the %s form from a completed step', async (id) => {
+    await mount(id, setupStatus({ [id]: { state: 'done' } }));
+    const change = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Change');
+    expect(change).toBeDefined();
+    await click(change!);
+    expect(document.querySelector('form')).not.toBeNull();
+  });
+});
+
+it('shows an unavailable check beside a retained completed login', async () => {
+  await mount('login', setupStatus({ login: { state: 'done', detail: 'The tool could not complete its check.' } }));
+  expect(document.body.textContent).toContain('The tool could not complete its check.');
+  expect(byTestId('setup-check')?.textContent).toBe('Check again');
+  await click(byTestId('setup-check')!);
+  expect(calls(fake, 'setup_check')).toEqual([{ steps: ['login'] }]);
 });

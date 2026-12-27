@@ -8,11 +8,12 @@ import { resultSentence, skipWords } from './copyModel';
 export function CopyResultView({ result }: { readonly result: CopyResult }) {
   return (
     <div className="setup-result" data-testid="setup-copy-result">
-      <Notice tone="success">
-        {resultSentence(result)} This step is done.
+      <Notice tone={result.copied.length > 0 ? "success" : "warning"}>
+        {resultSentence(result)} {result.copied.length === 0 ? 'Nothing copied. Review the skipped items and change the selection or enable Replace what exists.' : 'Review any skipped items before copying again.'}
       </Notice>
-      {result.hookPathsRewritten > 0 ? <Hint>{`${result.hookPathsRewritten} ${result.hookPathsRewritten === 1 ? 'path' : 'paths'} to the hooks folder in settings.json now point into this profile.`}</Hint> : null}
-      {result.sourcePathReferencesLeft > 0 ? <Hint>{`${result.sourcePathReferencesLeft} ${result.sourcePathReferencesLeft === 1 ? 'place in settings.json still names' : 'places in settings.json still name'} the source folder.`}</Hint> : null}
+      {result.hookPathsRewritten > 0 ? <Hint>{`${result.hookPathsRewritten} ${result.hookPathsRewritten === 1 ? 'path' : 'paths'} to the hooks folder in settings.json point into this profile.`}</Hint> : null}
+      {(result.missingHookFiles?.length ?? 0) > 0 ? <Hint>Files are missing: {result.missingHookFiles!.join(', ')}. Copy settings.json and these files together from here with Replace what exists.</Hint> : null}
+      {(result.sourcePathPlaces?.length ?? result.sourcePathReferencesLeft) > 0 ? <Hint>These places name the old folder: {(result.sourcePathPlaces ?? ['settings.json']).join(', ')}. Change them by hand in this profile’s settings.json.</Hint> : null}
       {result.copied.length === 0 ? null : (
         <Disclosure label={`Copied (${result.copied.length})`} data-testid="setup-copy-copied">
           <ul className="setup-list">

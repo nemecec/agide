@@ -23,7 +23,7 @@ export interface CopyListing {
  * `outside-link`: a link out of its item or out of a ticked link's folder that is not followed; `sensitive`: a path inside
  * a folder that holds secrets or the data of this app, or a link into one.
  */
-export type SkipReason = 'exists' | 'not-a-regular-file' | 'missing-target' | 'link-loop' | 'target-is-a-link' | 'unreadable' | 'outside-link' | 'sensitive';
+export type SkipReason = 'missing-source' | 'exists' | 'not-a-regular-file' | 'missing-target' | 'link-loop' | 'target-is-a-link' | 'unreadable' | 'outside-link' | 'sensitive';
 
 export interface SkippedEntry {
   /** Relative to the Claude folder, such as `skills/review/SKILL.md`. */
@@ -60,7 +60,7 @@ export interface SettingsPreview {
   readonly unreadable: boolean;
 }
 
-export type McpMark = 'env' | 'headers' | 'url-credentials';
+export type McpMark = 'env' | 'headers' | 'url-credentials' | 'arguments' | 'source-path';
 
 export interface McpServerPreview {
   readonly name: string;
@@ -103,6 +103,7 @@ export interface OutsideLink {
 }
 
 export interface CopyPreview {
+  readonly typedSource?: string;
   /** The real path of the source: links and `..` are resolved before anything is read. */
   readonly source: string;
   readonly target: string;
@@ -137,6 +138,8 @@ export interface CopyResult {
   readonly replaced: readonly string[];
   /** Places in the copied `settings.json` that still name the source folder. */
   readonly sourcePathReferencesLeft: number;
+  readonly sourcePathPlaces?: readonly string[];
+  readonly missingHookFiles?: readonly string[];
   /** Paths of the source `hooks` folder rewritten in `settings.json`. */
   readonly hookPathsRewritten: number;
   /** A list above was cut at `RESULT_LIST_MAX` entries. */

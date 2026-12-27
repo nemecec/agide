@@ -122,7 +122,7 @@ export async function init(ctx: ModuleContext, deps: AssistantModuleDeps): Promi
     prepareDirectory: () => prepareWorkingDirectory(directory, { home, insideAppData: (path) => session.insideAppData(path), writableByOthers: (path) => session.writableByOthers(path), log }),
     signedIn: async () => {
       try { return ctx.setup?.runners?.claude ? (await ctx.setup.runners.claude(env())).ok : (await checkClaudeLogin(resolveClaudeBinary(), env())).signedIn; }
-      catch (error) { log('Cannot check login', error); return false; }
+      catch (error) { log('Cannot check login', error); return undefined; }
     },
     focus: async (leafId) => { ctx.events.emit({ type: 'ui.focus_node', nodeId: leafId }); },
     changed: (event) => ctx.events.emit(event),

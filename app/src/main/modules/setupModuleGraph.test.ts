@@ -207,7 +207,8 @@ describe('the commands', () => {
     const key = join(dir, 'id.pub');
     writeKey(key);
     expect(await running.commands.invoke('setup_set_ssh', { agentSocket: '/run/agent.sock', publicKeyFile: join(dir, 'missing.pub') }, ui), 'missing key file').toMatchObject({ ok: false, error: { code: 'invalid_input' } });
-    await call(running, 'setup_set_ssh', { agentSocket: '/run/agent.sock', publicKeyFile: key });
+    const socket = join(dir, 'agent.sock'); writeFileSync(socket, '');
+    await call(running, 'setup_set_ssh', { agentSocket: socket, publicKeyFile: key });
     expect(readFileSync(profilePaths(root, 'default').tools.sshConfig, 'utf8'), 'the generated ssh file names the key').toContain(key);
     await call(running, 'profile_set_git', { userName: 'A B', userEmail: 'a@b.test' });
     const status = await call<SetupStatus>(running, 'setup_status');
@@ -307,7 +308,7 @@ describe('the GitHub sign-in in the real module graph', () => {
     const { app: running, root } = await boot();
     const info = await call<{ command: string; configDir: string; inAppLogin: boolean }>(running, 'setup_github_info');
     expect(info.configDir, 'the gh folder of the profile').toBe(profilePaths(root, 'default').tools.gh);
-    expect(info.command, 'command with the folder').toBe(`GH_CONFIG_DIR='${info.configDir}' gh auth login --insecure-storage`);
+    expect(info.command, 'command with the folder').toBe(`GH_CONFIG_DIR='${info.configDir}' GIT_CONFIG_GLOBAL='${profilePaths(root, 'default').tools.gitconfig}' gh auth login --insecure-storage`);
     expect(info.inAppLogin, 'a spawner is present in this run').toBe(true);
   });
 
@@ -612,4 +613,16 @@ describe('links out of the copy source in the real module graph', () => {
     const preview = await call<{ outsideLinks: { id: string; refused?: string }[] }>(running, 'setup_copy_preview', { source });
     expect(preview.outsideLinks, 'refused through the home of the account').toMatchObject([{ id: 'skills/keys', refused: 'sensitive' }]);
   });
+});
+
+it('previews selected settings links and accepts the engine link limit', async () => {
+  const { app: running } = await boot();
+  const source = join(dir, 'linked-settings'); mkdirSync(source);
+  const outside = join(dir, 'selected-settings.json'); writeFileSync(outside, JSON.stringify({ env: { EDITOR: 'editor' } }));
+  symlinkSync(outside, join(source, 'settings.json'));
+  const outsideLinks = Array.from({ length: 5000 }, () => 'settings.json');
+  const preview = await call<{ settings: { envNames: { name: string }[] } }>(running, 'setup_copy_preview', { source, outsideLinks });
+  expect(preview.settings.envNames.map((entry) => entry.name)).toEqual(['EDITOR']);
+  const result = await call<{ copied: string[] }>(running, 'setup_copy_apply', { source, outsideLinks, items: ['settings.json'], mcpServers: [], replace: false });
+  expect(result.copied).toContain('settings.json');
 });

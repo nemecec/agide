@@ -6,7 +6,7 @@ import { TextField } from '../../ui/Field';
 import { Hint } from '../../ui/Hint';
 import { Notice } from '../../ui/Notice';
 import { RadioGroup, RadioItem } from '../../ui/RadioGroup';
-import { applyInput, defaultChoice, type CopyChoice } from './copyModel';
+import { applyInput, defaultChoice, refreshedChoice, type CopyChoice } from './copyModel';
 import { CopyPreviewView } from './CopyPreviewView';
 import { CopyResultView } from './CopyResultView';
 import { refreshSetup } from './setupStore';
@@ -15,7 +15,7 @@ import { refreshSetup } from './setupStore';
 const OTHER = 'other';
 
 /**
- * Copies settings from a Claude folder once: the choice of a source, a preview with a checklist, and the result. The
+ * Copies settings from a Claude folder: the choice of a source, a preview with a checklist, and the result. The
  * preview and the result carry names and flags only; no value of a setting, variable, header or server entry is shown.
  */
 export function CopyStep({ step }: { readonly step: StepStatus }) {
@@ -24,6 +24,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
   const [other, setOther] = useState('');
   const [preview, setPreview] = useState<CopyPreview | undefined>(undefined);
   const [choice, setChoice] = useState<CopyChoice>({ items: [], servers: [], outsideLinks: [], replace: false });
+  const latestChoice = useRef(choice);
   const [result, setResult] = useState<CopyResult | undefined>(undefined);
   const [busy, setBusy] = useState<'preview' | 'apply' | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
@@ -45,9 +46,6 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
     };
   }, []);
 
-  if (step.state === 'done' && result === undefined) return <Notice tone="success">Settings were copied from a Claude folder.</Notice>;
-  if (result !== undefined) return <CopyResultView result={result} />;
-
   const source = selected === OTHER ? other.trim() : selected;
   const select = (value: string): void => {
     previewTicket.current += 1;
@@ -61,6 +59,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
     if (source === '' || busy !== undefined) return;
     const ticket = ++previewTicket.current;
     setBusy('preview');
+    setResult(undefined);
     setProblem(undefined);
     const answer = await api().invoke<CopyPreview>('setup_copy_preview', { source });
     setBusy(undefined);
@@ -70,15 +69,45 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
       return setProblem(answer.error.message);
     }
     setPreview(answer.value);
-    setChoice(defaultChoice(answer.value));
+    latestChoice.current = defaultChoice(answer.value);
+    setChoice(latestChoice.current);
+  };
+
+  const changeChoice = async (next: CopyChoice): Promise<void> => {
+    const previous = latestChoice.current;
+    latestChoice.current = next;
+    setChoice(next);
+    if (preview === undefined || busy !== undefined || next.outsideLinks.includes('settings.json') === previous.outsideLinks.includes('settings.json')) return;
+    await refreshChoice(next);
+  };
+
+  const refreshChoice = async (next: CopyChoice): Promise<void> => {
+    if (preview === undefined) return;
+    const ticket = ++previewTicket.current;
+    setBusy('preview');
+    setProblem(undefined);
+    let reviewed = next;
+    for (;;) {
+      const answer = await api().invoke<CopyPreview>('setup_copy_preview', { source: preview.typedSource ?? source, outsideLinks: reviewed.outsideLinks });
+      if (ticket !== previewTicket.current) break;
+      if (!answer.ok) { setProblem(answer.error.message); break; }
+      if (latestChoice.current.outsideLinks.includes('settings.json') !== reviewed.outsideLinks.includes('settings.json')) { reviewed = latestChoice.current; continue; }
+      setPreview(answer.value);
+      latestChoice.current = refreshedChoice(answer.value, latestChoice.current);
+      setChoice(latestChoice.current);
+      break;
+    }
+    setBusy(undefined);
   };
 
   const apply = async (): Promise<void> => {
     if (preview === undefined || busy !== undefined) return;
     setBusy('apply');
+    setResult(undefined);
     setProblem(undefined);
-    const answer = await api().invoke<CopyResult>('setup_copy_apply', applyInput(preview.source, choice));
+    const answer = await api().invoke<CopyResult>('setup_copy_apply', applyInput(preview, choice));
     setBusy(undefined);
+    if (latestChoice.current.outsideLinks.includes('settings.json') !== choice.outsideLinks.includes('settings.json')) await refreshChoice(latestChoice.current);
     if (!answer.ok) return setProblem(answer.error.message);
     setResult(answer.value);
     void refreshSetup();
@@ -86,8 +115,10 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
 
   return (
     <>
+      {result === undefined ? null : <CopyResultView result={result} />}
+      {step.state === 'done' && result === undefined && problem === undefined && busy === undefined ? <Notice tone="success">Settings were copied. You can copy more items below.</Notice> : null}
       <form className="setup-form" onSubmit={(event) => void showPreview(event)} data-testid="setup-copy-form">
-        <fieldset className="setup-group">
+        <fieldset className="setup-group" disabled={busy === 'apply'}>
           <legend className="setup-legend">Copy from</legend>
           <RadioGroup value={selected} onValueChange={select} aria-label="Source folder">
             {(listing?.sources ?? []).map((entry) => (
@@ -127,7 +158,7 @@ export function CopyStep({ step }: { readonly step: StepStatus }) {
         </div>
       </form>
       {problem === undefined ? null : <Notice tone="danger">{problem}</Notice>}
-      {preview === undefined ? null : <CopyPreviewView preview={preview} choice={choice} busy={busy === 'apply'} onChange={setChoice} onApply={() => void apply()} />}
+      {preview === undefined ? null : <CopyPreviewView preview={preview} choice={choice} busy={busy === 'apply'} refreshing={busy === 'preview'} onChange={(next) => void changeChoice(next)} onApply={() => void apply()} />}
     </>
   );
 }

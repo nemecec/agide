@@ -339,12 +339,44 @@ test('adds an inbox pane on All when the only inbox pane is scoped to another fo
 
 test('renames the tab of a folder inbox when the folder is renamed', async () => {
   const billing = await startSession('Billing');
+  await page.evaluate(() => {
+    const scope = globalThis as unknown as { api: RendererApi; __agideApi?: RendererApi; savedArrangementRevision?: number };
+    const bridge = scope.api;
+    scope.__agideApi = {
+      ...bridge,
+      invoke: async <T>(id: string, input?: unknown, requestId?: string) => {
+        const result = await bridge.invoke<T>(id, input, requestId);
+        const patch = (input as { patch?: { path: string }[] } | undefined)?.patch;
+        if (id === 'layout_apply' && result.ok && patch?.some((operation) => operation.path === '/arrangement')) {
+          scope.savedArrangementRevision = Math.max(scope.savedArrangementRevision ?? 0, (result.value as { revision: number }).revision);
+        }
+        return result;
+      },
+    };
+  });
   await page.getByRole('treeitem', { name: 'Billing', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Open inbox for this folder', exact: true }).click();
-  await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' }), 'the tab names the folder').toHaveCount(1);
+  const inboxTab = page.locator('[data-pane-tab]', { hasText: 'Inbox: Billing' });
+  await expect(inboxTab, 'the tab names the folder').toHaveCount(1);
+  const inboxId = await inboxTab.getAttribute('data-pane-tab');
+  if (inboxId === null) throw new Error('The folder inbox tab has no pane id');
 
   const revisionOf = async () => (await invoke<{ revision: number }>('layout_get')).revision;
-  await page.waitForTimeout(600); // the layout engine saves the arrangement of the new tab after a short delay
+  const savedActiveTab = async (id: string): Promise<void> => {
+    await expect.poll(async () => {
+      const view = await invoke<{ revision: number; layout: { arrangement: ArrangementNode } }>('layout_get');
+      const active = (node: ArrangementNode): boolean => node.tabs?.active === id || (node.children?.some(active) ?? false);
+      const acknowledged = await page.evaluate(() => (globalThis as unknown as { savedArrangementRevision?: number }).savedArrangementRevision);
+      return active(view.layout.arrangement) && acknowledged === view.revision;
+    }, { message: 'the active tab is saved and its arrangement save is acknowledged' }).toBe(true);
+    await expect(page.locator('.layout-host'), 'the renderer has read the saved arrangement').toHaveAttribute('data-revision', String(await revisionOf()));
+  };
+
+  // Saving each selection makes the baseline include the dock's arrangement of the folder tab.
+  await page.locator('[data-pane-tab="main"]').click();
+  await savedActiveTab('main');
+  await inboxTab.click();
+  await savedActiveTab(inboxId);
   const before = await revisionOf();
   await invoke('ui_rename_node', { nodeId: billing.folderId, title: 'Invoices' });
   await expect(page.locator('[data-pane-tab]', { hasText: 'Inbox: Invoices' }), 'the tab follows the rename').toHaveCount(1);

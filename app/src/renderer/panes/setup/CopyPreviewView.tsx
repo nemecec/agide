@@ -14,7 +14,7 @@ interface CommandRow {
 }
 
 /** The checklist of a preview: what to copy, which servers, the plugin commands, and "Replace what exists". It shows names and flags, never a value. */
-export function CopyPreviewView({ preview, choice, busy, onChange, onApply }: { readonly preview: CopyPreview; readonly choice: CopyChoice; readonly busy: boolean; readonly onChange: (choice: CopyChoice) => void; readonly onApply: () => void }) {
+export function CopyPreviewView({ preview, choice, busy, refreshing = false, onChange, onApply }: { readonly preview: CopyPreview; readonly choice: CopyChoice; readonly busy: boolean; readonly refreshing?: boolean; readonly onChange: (choice: CopyChoice) => void; readonly onApply: () => void }) {
   const references = preview.settings === undefined ? undefined : referencesSentence(preview.settings.sourcePathReferences);
   const commands: CommandRow[] = [
     ...preview.marketplaces.map((marketplace) => ({ key: `marketplace:${marketplace.name}`, name: `Marketplace ${marketplace.name}`, command: marketplace.command, note: marketplace.note })),
@@ -33,7 +33,7 @@ export function CopyPreviewView({ preview, choice, busy, onChange, onApply }: { 
         <fieldset className="setup-group">
           <legend className="setup-legend">Files and folders</legend>
           {preview.items.map((item) => (
-            <Checkbox key={item.id} checked={choice.items.includes(item.id)} onCheckedChange={(on) => tickItem(item.id, on)} label={item.id} description={itemNote(item)} data-testid={`setup-copy-item-${item.id}`} />
+            <Checkbox key={item.id} checked={choice.items.includes(item.id)} onCheckedChange={(on) => tickItem(item.id, on)} label={item.id} description={`${itemNote(item)}${preview.outsideLinks.some((link) => link.item === item.id && !choice.outsideLinks.includes(link.id)) ? '. Linked content is omitted unless you tick its link below.' : ''}`} data-testid={`setup-copy-item-${item.id}`} />
           ))}
         </fieldset>
       )}
@@ -118,8 +118,8 @@ export function CopyPreviewView({ preview, choice, busy, onChange, onApply }: { 
 
       <Checkbox checked={choice.replace} onCheckedChange={(on) => onChange({ ...choice, replace: on })} label="Replace what exists" description="Without this, a file or server that this profile has already stays as it is." data-testid="setup-copy-replace" />
       <div className="setup-actions">
-        <Button variant="primary" data-testid="setup-copy-apply" loading={busy} disabled={busy || nothing} focusableWhenDisabled onClick={onApply}>
-          {busy ? 'Copying…' : 'Copy'}
+        <Button variant="primary" data-testid="setup-copy-apply" loading={busy} disabled={busy || refreshing || nothing} focusableWhenDisabled onClick={onApply}>
+          {busy ? 'Copying…' : refreshing ? 'Reading…' : 'Copy'}
         </Button>
         {nothing ? <Hint>Tick something to copy.</Hint> : null}
       </div>

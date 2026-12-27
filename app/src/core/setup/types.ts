@@ -6,6 +6,7 @@ export type { CopyApplyInput, CopyItemId, CopyListing, CopyPreview, CopyResult }
 
 /** What the setup of a profile remembers (the file `setup.json`): when the folder was seeded, which Claude folder was copied from and which tree folder is the setup folder. */
 export interface SetupState {
+  readonly dismissedRepairs?: readonly ('ssh' | 'git')[];
   /** ISO time of the first seeding. With it present, later starts create and repeat nothing. */
   readonly seededAt?: string;
   /** Written by a successful copy from a Claude folder. */
@@ -44,7 +45,7 @@ export interface SetupStatus {
 
 /** Result of one check of a tool: `ok` is the exit code 0 of its `auth status`. */
 export interface CheckResult {
-  readonly ok: boolean;
+  readonly ok?: boolean;
   readonly detail?: string;
 }
 
