@@ -24,9 +24,11 @@ it.each(['abort', 'timeout'])('waits for a gh that ignores TERM: %s', async mode
   const executable = program(`ignore-${mode}`, `trap '' TERM\necho $$ > '${pidFile}'\nwhile :; do :; done`);
   const controller = new AbortController(); const exec = ghExec(controller.signal);
   const work = new GhPullRequestReader({ executable, env: () => ({}), exec: (file, args, options) => exec(file, args, { ...options, timeoutMs: mode === 'timeout' ? 200 : 20_000 }) }).read(source).catch(error => error);
-  while (!existsSync(pidFile)) await new Promise(resolve => setTimeout(resolve, 10));
+  // The shell creates the file before it writes the pid.
+  const readPid = () => existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+  while (readPid() === 0) await new Promise(resolve => setTimeout(resolve, 10));
   if (mode === 'abort') controller.abort();
-  const pid = Number(readFileSync(pidFile, 'utf8'));
+  const pid = readPid();
   let rescued = false;
   const rescue = setTimeout(() => { rescued = true; try { process.kill(pid, 'SIGKILL'); } catch {} }, 4000);
   try {

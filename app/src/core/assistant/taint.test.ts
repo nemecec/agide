@@ -96,7 +96,7 @@ it('keeps launch results and errors, organise titles and activity handover out o
 it('keeps outside text out of every own-folder command answer and its handover', async () => {
   const r = await taintRig(); onTestFinished(() => r.dispose());
   const task = await r.call<{ id: string }>('task_create', { title: 'Todo' }, r.assistantCaller);
-  const reminder = await r.call<{ id: string }>('reminder_create', { title: 'Reminder', dtstart: '2027-01-01T10:00', tzid: 'UTC' }, r.assistantCaller);
+  const reminder = await r.call<{ id: string }>('reminder_create', { title: 'Reminder', dtstart: `${new Date().getUTCFullYear() + 2}-01-01T10:00`, tzid: 'UTC' }, r.assistantCaller);
   for (const [id, input] of [
     ['task_list', {}], ['task_update', { taskId: task.id, state: 'done' }], ['reminder_list', {}],
     ['reminder_update', { reminderId: reminder.id, title: 'Updated' }], ['reminder_set_enabled', { reminderId: reminder.id, enabled: false }],

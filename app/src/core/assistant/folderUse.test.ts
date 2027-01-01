@@ -16,7 +16,7 @@ let id: string;
 let other: string;
 beforeEach(() => {
   db = openStore(':memory:'); tree = new SqliteTreeService(db); new SqliteInboxService(db, tree);
-  tasks = new SqliteTaskStore(db, tree, { defaultZone: 'Europe/Tallinn' });
+  tasks = new SqliteTaskStore(db, tree, { defaultZone: 'Europe/Tallinn', now: () => new Date('2026-12-01T10:00:00.000Z') });
   migrate(db, JANITOR_MODULE, janitorMigrations);
   migrateCoord(db); resources = new SqliteResourceStore(db, { homeDir: '/test/home', now: () => new Date(0), isFolder: nodeId => tree.get(nodeId)?.kind === 'folder' });
   id = tree.createFolder({ title: 'Target', titleSource: 'user' }).id;
