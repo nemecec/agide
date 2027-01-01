@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: Typecheck, unit tests with coverage, end-to-end
+    name: Typecheck, unit tests with coverage
     runs-on: macos-latest
     timeout-minutes: 35
     defaults:
@@ -43,21 +43,10 @@ jobs:
       - name: Unit tests with coverage thresholds
         run: pnpm coverage
 
-      - name: End-to-end tests (hidden window, fake claude)
-        run: pnpm e2e
-
       - name: UI and MCP parity table is current
         run: |
           pnpm parity
           git diff --exit-code -- ../docs/parity.md
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: e2e-results
-          path: app/test-results
-          if-no-files-found: ignore
-          retention-days: 7
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -66,3 +55,38 @@ jobs:
           path: app/coverage
           if-no-files-found: ignore
           retention-days: 14
+
+  e2e:
+    name: End-to-end
+    runs-on: macos-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: app/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: End-to-end tests (hidden window, fake claude)
+        run: pnpm e2e
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-results
+          path: app/test-results
+          if-no-files-found: ignore
+          retention-days: 7
