@@ -180,6 +180,19 @@ describe('MountFileView: edits in a read-write mount', () => {
     expect(byId('mount-file-dirty'), 'nothing is left unsaved').toBeNull();
   });
 
+  it('stays editable with unsaved text over a file whose line ends became mixed, also when the save fails', async () => {
+    await show({ mount: { mode: 'read_write' }, files: { 'a.md': 'one\ntwo' } }, 'a.md');
+    await setValue(editor(), 'mine\ntwo');
+    await act(async () => server.changeFile('a.md', 'disk\r\ntwo\n'));
+    await flush();
+    server.fake.respond('mount_write_file', { ok: false, error: { code: 'failed', message: 'disk full' } });
+    await click(must('note-conflict-keep'));
+    await flush();
+    expect(must('mount-file-message').textContent, 'the save failed').toContain('disk full');
+    expect([editor().value, editor().dataset['readonly']], 'the text of the user takes edits').toEqual(['mine\ntwo', 'false']);
+    expect(byId('mount-file-line-endings'), 'no word about line ends').toBeNull();
+  });
+
   it('does not save while the conflict banner shows, neither with the button, nor with Cmd+S, nor when the file is closed', async () => {
     await show({ mount: { mode: 'read_write' }, files: { 'a.md': 'one\ntwo' } }, 'a.md');
     await setValue(editor(), 'mine\ntwo');

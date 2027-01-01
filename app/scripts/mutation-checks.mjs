@@ -12343,6 +12343,8 @@ mutations.push(
   {"name": "file bytes: a comparison of notes does not say that the line ends differ", "file": "src/renderer/panes/notes/ConflictBanner.tsx", "from": " + lineEndsNote(theirs, mine)}", "to": "}", "tests": ["src/renderer/panes/notes/NotePane.test.ts"]},
   {"name": "file bytes: a comparison names line ends that a text of one line does not have", "file": "src/renderer/editor/modelText.ts", "from": "a === undefined || b === undefined || a === b ? ''", "to": "a === b ? ''", "tests": ["src/renderer/panes/files/FilePane.test.ts"]},
   {"name": "tree and files: loses CRLF line boundaries during a merge", "file": "src/core/editor/lineEndings.ts", "to": "text.replace(/\\r\\n|\\r|\\n/gu, '')", "tests": ["src/renderer/panes/notes/lineMerge.generated.test.ts"], "from": "text.replace(/\\r\\n|\\r|\\n/gu, ending)"},
+  {"name": "file bytes: another editor of the file does not learn that the line ends became mixed", "file": "src/renderer/editor/modelText.ts", "from": "if (ending === 'mixed' || model.getValue() !== body)", "to": "if (model.getValue() !== body)", "tests": ["src/renderer/editor/fileText.test.ts"]},
+  {"name": "file bytes: unsaved text over a mounted file with mixed line ends is read-only", "file": "src/renderer/panes/mounts/MountFileView.tsx", "from": "!dirtyOf(state) && lineEndingOf(state.buffer) === 'mixed'", "to": "lineEndingOf(state.base) === 'mixed'", "tests": ["src/renderer/panes/mounts/MountFileView.test.ts"]},
 );
 
 const filter = process.argv[2];

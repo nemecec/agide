@@ -61,7 +61,8 @@ export function editText(model: Model, text: string): void {
   const { body, ending } = keep(model, text);
   model.pushStackElement();
   if (ending !== undefined && ending !== 'mixed' && ending !== model.getEOL()) model.pushEOL(ending === '\n' ? LF : CRLF);
-  if (model.getValue() !== body) model.pushEditOperations([], [{ range: model.getFullModelRange(), text: body }], () => null);
+  // The shown lines can be the same while the line ends of the text become mixed: the edit tells the other editors of the model.
+  if (ending === 'mixed' || model.getValue() !== body) model.pushEditOperations([], [{ range: model.getFullModelRange(), text: body }], () => null);
   model.pushStackElement();
 }
 

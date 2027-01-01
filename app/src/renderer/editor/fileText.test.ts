@@ -126,6 +126,15 @@ describe('the text of a file in the editor, over the text model of Monaco', () =
     expect(file.reported, 'the text of another program is no edit of the user').toEqual([]);
   });
 
+  it('tells another editor of the file when only the line ends become mixed', async () => {
+    const file = await open('one\ntwo\n');
+    const second = vi.fn();
+    await show(createElement(CodeEditor, base({ value: 'one\ntwo\n', onChange: second })));
+    await file.load('one\r\ntwo\n');
+    expect(second.mock.lastCall, 'the other editor has the bytes of the file').toEqual(['one\r\ntwo\n']);
+    expect(file.reported, 'the text of another program is no edit of the user').toEqual([]);
+  });
+
   it('gives a text with mixed line ends one line end when the user types, and undo brings the text back', async () => {
     const file = await open('one\r\ntwo\nthree\n');
     await act(async () => file.model.typeAtEnd('!'));
