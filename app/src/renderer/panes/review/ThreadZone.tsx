@@ -6,6 +6,7 @@ import { Chip } from '../../ui/Chip';
 import { Disclosure } from '../../ui/Disclosure';
 import { ACTION_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
+import type { StoreTyped } from './openComposers';
 import { plainText } from './plainText';
 import { placeInWork, threadPlace } from './reviewModel';
 import { ThreadComposer } from './ThreadComposer';
@@ -98,6 +99,7 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   /** What Delete took last: the text that a composer holds as it goes away with the deleted draft is not stored again. */
   const deleted = useRef<'thread' | 'message' | undefined>(undefined);
+  const storeTyped = useRef<StoreTyped | undefined>(undefined);
   const root = useRef<HTMLElement>(null);
 
   useEffect(() => setOverride(undefined), [thread]);
@@ -150,6 +152,10 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
       return existing === undefined ? undefined : { action: 'delete_message', threadId: current.id, messageId: existing.id };
     }).then(() => setReplying(false));
   };
+  /** The thread takes no text once it is resolved, so what the composer holds is stored first; a refusal shows under the text. */
+  const resolve = async (): Promise<void> => {
+    if ((await storeTyped.current?.()) === undefined) await perform((current) => ({ action: 'resolve', threadId: current.id }));
+  };
   const canDelete = interactive && !resolved && (neverSent(shown) || draft !== undefined);
 
   return (
@@ -178,6 +184,7 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
           initialText={draft?.body ?? ''}
           autoFocus={draft === undefined}
           error={failure}
+          storeTyped={storeTyped}
           onStore={writeDraft}
           onCancel={() => {
             setReplying(false);
@@ -204,7 +211,7 @@ export function ThreadZone({ thread, interactive, agent, showPlace = false, onAc
                   Reply
                 </Button>
               ) : null}
-              <Button size="sm" variant={reply?.replyState === 'done' ? 'primary' : 'secondary'} data-testid="review-thread-resolve" onClick={() => void perform((current) => ({ action: 'resolve', threadId: current.id }))}>
+              <Button size="sm" variant={reply?.replyState === 'done' ? 'primary' : 'secondary'} data-testid="review-thread-resolve" onClick={() => void resolve()}>
                 Resolve
               </Button>
               {outdated && shown.anchor.level === 'line' ? (

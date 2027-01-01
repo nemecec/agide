@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { EDITOR_LIMITS } from '../../../core/editor/limits';
 import { Button } from '../../ui/Button';
 import { TextArea } from '../../ui/Field';
+import { ComposedChangeset, addOpenComposer, type StoreTyped } from './openComposers';
 import { matchReviewKey } from './reviewKeymap';
 import { keepUnstored } from './unstoredComments';
 
@@ -23,10 +24,12 @@ export interface ThreadComposerProps {
   readonly autoFocus?: boolean;
   /** A failure of the last store, shown under the text. */
   readonly error?: string | undefined;
+  /** Filled while the composer is open, for an action of its thread that has to wait until everything typed is stored. */
+  readonly storeTyped?: RefObject<StoreTyped | undefined>;
   /**
-   * Stores the text: a second after the last keystroke, on Escape and when the composer or its window goes away, only when it holds more than
-   * blanks and differs from the last stored text, and always on Cmd+Enter and "Save draft". Resolves with the reason of a refusal,
-   * or undefined once the text is stored.
+   * Stores the text: a second after the last keystroke, on Escape, before its thread is resolved or the work is sent back, and when the
+   * composer or its window goes away, only when it holds more than blanks and differs from the last stored text, and always on Cmd+Enter
+   * and "Save draft". Resolves with the reason of a refusal, or undefined once the text is stored.
    */
   onStore(text: string): Promise<string | undefined>;
   /** "Cancel": the text typed since the last store is dropped and the text area shows the stored text again. */
@@ -43,13 +46,14 @@ export interface ThreadComposerProps {
  * its window, stores it first; when that is refused the pane shows the text in a notice. Cancel is the one way to drop typed text. The keys typed here
  * stay here: the zone that holds the composer stops them before the editor sees them.
  */
-export function ThreadComposer({ label, place, initialText, autoFocus = false, error, onStore, onCancel, onLeave, onDone }: ThreadComposerProps) {
+export function ThreadComposer({ label, place, initialText, autoFocus = false, error, storeTyped, onStore, onCancel, onLeave, onDone }: ThreadComposerProps) {
   const [text, setText] = useState(initialText);
   // `handed` is the text of the last store that was not refused, answered or not; `stored` is the last text whose store succeeded.
   const state = useRef({ text: initialText, handed: initialText, stored: initialText, dropped: false, gone: false });
   const props = useRef({ place, onStore, onDone });
   props.current = { place, onStore, onDone };
-  const lastStore = useRef<Promise<void>>(Promise.resolve());
+  const lastStore = useRef<Promise<string | undefined>>(Promise.resolve(undefined));
+  const changesetId = useContext(ComposedChangeset);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -98,7 +102,7 @@ export function ThreadComposer({ label, place, initialText, autoFocus = false, e
     return stop;
   }, [autoFocus]);
 
-  const store = (value: string): Promise<void> => {
+  const store = (value: string): Promise<string | undefined> => {
     clearTimeout(timer.current);
     const now = state.current;
     now.handed = value;
@@ -108,15 +112,16 @@ export function ThreadComposer({ label, place, initialText, autoFocus = false, e
         now.handed = now.stored;
         if (now.gone && !now.dropped) keepUnstored({ place: props.current.place, text: value, reason: refusal });
       }
+      return refusal;
     });
     return lastStore.current;
   };
-  /** Hands over what is typed and not handed over yet; resolves once the last store has its answer. */
-  const storePending = (): Promise<void> => {
+  /** Hands over what is typed and not handed over yet; resolves with the answer of the last store. */
+  const storePending = (): Promise<string | undefined> => {
     const { text: typed, handed } = state.current;
     return typed === handed || typed.trim() === '' ? lastStore.current : store(typed);
   };
-  const finish = (answered: Promise<void>): void => {
+  const finish = (answered: Promise<unknown>): void => {
     void answered.then(() => {
       const now = state.current;
       if (!now.gone && now.text === now.stored) props.current.onDone();
@@ -125,6 +130,13 @@ export function ThreadComposer({ label, place, initialText, autoFocus = false, e
   const showHanded = (): void => {
     state.current.text = state.current.handed;
     setText(state.current.handed);
+  };
+  /** Stores until nothing typed is left, also what is typed during a store; a cleared text goes back to the stored one, as on Escape. */
+  const storeAll = async (): Promise<string | undefined> => {
+    if (state.current.text.trim() === '') showHanded();
+    const refusal = await storePending();
+    if (state.current.text === state.current.stored) return undefined;
+    return refusal ?? storeAll();
   };
   const save = (): void => {
     if (text.trim() !== '') finish(store(text));
@@ -140,6 +152,15 @@ export function ThreadComposer({ label, place, initialText, autoFocus = false, e
       void storePending();
     };
   }, []);
+
+  useEffect(() => {
+    if (storeTyped !== undefined) storeTyped.current = storeAll;
+    const remove = changesetId === undefined ? undefined : addOpenComposer(changesetId, storeAll);
+    return () => {
+      if (storeTyped !== undefined) storeTyped.current = undefined;
+      remove?.();
+    };
+  }, [storeTyped, changesetId]);
 
   // The stored text can change elsewhere: another pane edits the message, or the composer before this one stored its text on the way out.
   useEffect(() => {

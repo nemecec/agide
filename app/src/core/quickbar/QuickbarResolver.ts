@@ -1,6 +1,6 @@
 import { IsolationError } from '../isolation/types';
 import { detectSecret } from '../review/rules/secrets';
-import { cliResultOf } from '../summary/cliResult';
+import { cliResultOf, stoppedAtBudget } from '../summary/cliResult';
 import { runPrint } from '../summary/printRun';
 import { hostToolsProcess, untilStopped, type SummaryProcess } from '../summary/summaryProcess';
 import { summaryArgs } from '../summary/summaryPrompt';
@@ -21,7 +21,7 @@ export interface QuickbarResolverDeps {
   /** Whether the profile is signed in (checkClaudeLogin); called only after a run that ended with an error. */
   readonly login: () => Promise<boolean>;
   readonly env: () => Record<string, string>;
-  /** Default: `hostToolsProcess(undefined, QUICKBAR_PURPOSE)`. */
+  /** Default: `hostToolsProcess` with `QUICKBAR_PURPOSE` that keeps the late output, which holds the envelope of a run that failed. */
   readonly run?: SummaryProcess;
   readonly now?: () => Date;
   readonly timeoutMs?: number;
@@ -143,7 +143,7 @@ export class QuickbarResolver {
         timeoutMs: this.deps.timeoutMs ?? QUICKBAR_TIMEOUT_MS,
         outputLimit: QUICKBAR_OUTPUT_MAX_BYTES,
         signal: run.controller.signal,
-        run: this.deps.run ?? hostToolsProcess(undefined, QUICKBAR_PURPOSE),
+        run: this.deps.run ?? hostToolsProcess(undefined, QUICKBAR_PURPOSE, 'keep'),
         prefix: 'agide-quickbar-',
         ...(this.deps.tempRoot === undefined ? {} : { tempRoot: this.deps.tempRoot }),
       });
@@ -171,6 +171,7 @@ export class QuickbarResolver {
     if (error instanceof IsolationError) return answerError('no_cli', error.message);
     // Only an exit status says that the CLI ran and failed. A directory or file that could not be made, a shell that did not start or a signal says nothing of the login.
     if (typeof code !== 'number') return answerError('failed', MESSAGES.failed);
+    if (stoppedAtBudget(error) && !run.controller.signal.aborted) return answerError('failed', MESSAGES.budget);
     return this.afterFailedRun(run);
   }
 

@@ -1,7 +1,7 @@
 import { IsolationError } from '../isolation/types';
-import { cliResultOf, type CliResult } from './cliResult';
+import { cliResultOf, stoppedAtBudget, type CliResult } from './cliResult';
 import { runPrint } from './printRun';
-import { untilStopped, type SummaryProcess } from './summaryProcess';
+import { hostToolsProcess, untilStopped, type SummaryProcess } from './summaryProcess';
 import { SUMMARY_MODEL, summaryArgs, summaryPrompt } from './summaryPrompt';
 import { summaryTextOf } from './summaryText';
 import { readSummaryInput } from './transcriptInput';
@@ -39,6 +39,7 @@ export interface SummaryOutcome {
 export interface SummarizerOptions {
   /** The finished turns of a session, read together with its transcript. */
   readonly turns?: (sessionId: string) => number;
+  /** Default: `hostToolsProcess` that keeps the late output, which holds the envelope of a run that failed. */
   readonly run?: SummaryProcess;
   /** The environment of a run, read at each run so a changed profile applies at once. */
   readonly env: () => Record<string, string>;
@@ -126,7 +127,7 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
         timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         signal: this.stopped.signal,
         prefix: 'agide-summary-',
-        ...(this.options.run === undefined ? {} : { run: this.options.run }),
+        run: this.options.run ?? hostToolsProcess(undefined, undefined, 'keep'),
         ...(this.options.tempRoot === undefined ? {} : { tempRoot: this.options.tempRoot }),
       });
     } catch (error) {
@@ -147,12 +148,13 @@ export class ClaudeSessionSummarizer implements SessionSummarizer {
   }
 }
 
-/** The app's text for a run that could not finish: a refusal of `HostTools` carries its own fixed text, anything else the exit status. */
+/** The app's text for a run that could not finish: a refusal of `HostTools` carries its own fixed text, a stop at the budget has the text of its envelope, anything else the exit status. */
 function failureReason(error: unknown): string {
   if (error instanceof IsolationError) return error.message;
   const code = (error as { code?: unknown } | null)?.code;
   if (code === 'ABORT_ERR') return CANCELLED;
   if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'The summary run wrote more output than the app reads and was stopped.';
   if ((error as { killed?: unknown } | null)?.killed === true) return 'The summary run took too long and was stopped.';
+  if (stoppedAtBudget(error)) return RESULT_REASONS.budget;
   return typeof code === 'number' ? `The summary run ended with an error (exit status ${code}).` : 'The summary run could not start.';
 }

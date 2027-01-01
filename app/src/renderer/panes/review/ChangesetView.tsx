@@ -21,6 +21,7 @@ import { CHECK_CHIPS, RUNG_LABELS, RUNG_TONES, STATE_CHIPS, VERDICT_WORDS, chang
 import { plainText } from './plainText';
 import { neverSent } from './threadModel';
 import type { ActionResult, ThreadAction } from './ThreadZone';
+import { ComposedChangeset } from './openComposers';
 import { useDwell } from './useDwell';
 import { useReviewQuery, type Query } from './useReviewQuery';
 import { fileStepFrom, nextUnseenStep, stepFrom, walkProgress, walkSteps, walkText, type NavigateAction, type Step } from './walkModel';
@@ -54,7 +55,11 @@ export function ChangesetView({ changesetId, onBack, onOpenChangeset, dwellMs }:
       </div>
     );
   }
-  return <Body detail={query.value} unread={query.failure} reload={query.reload} onBack={onBack} onOpenChangeset={onOpenChangeset} dwellMs={dwellMs} />;
+  return (
+    <ComposedChangeset.Provider value={query.value.changeset.id}>
+      <Body detail={query.value} unread={query.failure} reload={query.reload} onBack={onBack} onOpenChangeset={onOpenChangeset} dwellMs={dwellMs} />
+    </ComposedChangeset.Provider>
+  );
 }
 
 interface BodyProps {

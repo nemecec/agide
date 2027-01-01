@@ -6,6 +6,7 @@ import { ACTION_ICONS, TONE_ICONS } from '../../ui/icons';
 import { Notice } from '../../ui/Notice';
 import { Toolbar, ToolbarItem } from '../../ui/Toolbar';
 import { AcceptEditsDialog, DemoteDialog, EscalateDialog, RejectDialog, SendBackDialog } from './ReviewDialogs';
+import { storeOpenComposers } from './openComposers';
 import { accept, basisOf } from './reviewApi';
 import type { ThreadRecord } from '../../../core/review/schemas';
 import { acceptBlock, actionState, holdsUnreadable } from './reviewModel';
@@ -47,6 +48,7 @@ export function ActionBar({ detail, drafts, outdated, unmerged, readUnmerged, on
   const [open, setOpen] = useState<Open>(null);
   const [withoutReviewer, setWithoutReviewer] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [storing, setStoring] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const allowed = actionState(detail);
   const note = hint(detail);
@@ -68,18 +70,27 @@ export function ActionBar({ detail, drafts, outdated, unmerged, readUnmerged, on
     if (paths.length > 0) setOpen('accept-edits');
     else await doAccept();
   };
+  /** The send-back carries the stored comments, so the open composers store what they hold before the dialog lists them. */
+  const askSendBack = async (): Promise<void> => {
+    setStoring(true);
+    setError(undefined);
+    const refusal = await storeOpenComposers(detail.changeset.id);
+    setStoring(false);
+    if (refusal === undefined) setOpen((current) => current ?? 'send-back');
+    else setError(`Nothing is sent back, because a comment could not be stored. Its text stays in the comment box. Reason: ${refusal}`);
+  };
   const dialog = { detail, onClose: close, onDone: onDecided };
 
   return (
     <div className="review-actions" data-testid="review-actions">
       <Toolbar aria-label="Decisions" className="review-toolbar">
         <ToolbarItem asChild>
-          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={!allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => void askAccept()}>
+          <Button variant="primary" icon={TONE_ICONS.success.icon} loading={busy} disabled={storing || !allowed.accept || (allowed.needsWithoutReviewer && !withoutReviewer)} data-testid="review-accept" onClick={() => void askAccept()}>
             Accept
           </Button>
         </ToolbarItem>
         <ToolbarItem asChild>
-          <Button disabled={!allowed.sendBack} data-testid="review-send-back" onClick={() => setOpen('send-back')}>
+          <Button loading={storing} disabled={!allowed.sendBack} data-testid="review-send-back" onClick={() => void askSendBack()}>
             Send back…
           </Button>
         </ToolbarItem>

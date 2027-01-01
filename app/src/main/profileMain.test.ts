@@ -6,7 +6,7 @@ import { CommandRegistry } from '../core/commands/index';
 import { createAppEventBus } from '../core/events/index';
 import { profilePaths } from '../core/profile/index';
 import { openStore } from '../core/store/index';
-import type { Desktop } from './context';
+import type { Desktop, ModuleContext } from './context';
 import { initModules } from './modules';
 import { bootProfile } from './profileBoot';
 import { installProfileHost } from './profileHost';
@@ -70,6 +70,9 @@ describe('profile launcher', () => {
 });
 
 describe('profile module on a file store', () => {
+  /** The setup checks of a new profile start the installed `claude` and `gh`; these runners start nothing. */
+  const quietSetup = (home: string): NonNullable<ModuleContext['setup']> => ({ home, accountHome: home, runners: { claude: async () => ({ ok: false }), gh: async () => ({ ok: false }) } });
+
   it('lists profiles, creates one through the command, opens it and carries the unread count to registry and badge', async () => {
     const root = tmp();
     const boot = bootProfile({ argv: [], env: { AGIDE_ROOT: root }, defaultRoot: '/unused' });
@@ -81,7 +84,7 @@ describe('profile module on a file store', () => {
     const events = createAppEventBus();
     const commands = new CommandRegistry();
     const db = openStore(':memory:');
-    const modules = await initModules({ events, commands, db, dataDir: boot.dataDir, profile: boot.resolved, desktop });
+    const modules = await initModules({ events, commands, db, dataDir: boot.dataDir, profile: boot.resolved, desktop, setup: quietSetup(root) });
     try {
       const created = await commands.invoke('profile_create', { name: 'Work', colour: '#336699' }, { kind: 'ui' });
       expect(created, 'create result').toMatchObject({ ok: true, value: { id: 'work' } });
@@ -108,7 +111,7 @@ describe('profile module on a file store', () => {
     const db = openStore(':memory:');
     const modules = await initModules({
       events, commands: new CommandRegistry(), db, dataDir: boot.dataDir, profile: boot.resolved,
-      desktop: { notify: vi.fn(), setBadgeCount: badge },
+      desktop: { notify: vi.fn(), setBadgeCount: badge }, setup: quietSetup(root),
     });
     try {
       badge.mockClear();

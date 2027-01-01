@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { CommandRegistry } from '../../../core/commands/CommandRegistry';
 import { describeProvider } from '../../../core/isolation/capabilityStatement';
+import { registerIsolationCommands } from '../../../core/isolation/defaultProviders';
+import type { IsolationProviders } from '../../../core/isolation/providerRegistry';
 import type { IsolationStatus, ProviderRow } from '../../../core/isolation/statusTypes';
+import type { ProfileService, ProfileSettings } from '../../../core/profile/types';
+import { click, setValue } from '../../testing/dom';
 import { installFakeApi } from '../../testing/fakeApi';
-import { render, type Rendered } from '../../testing/render';
+import { flush, render, type Rendered } from '../../testing/render';
 import { IsolationSection } from './IsolationSection';
 
 const caps = { filesystem: 'enforced', network: 'allowlist', login: 'host-keychain', hookTransports: ['inbox-dir'], transcripts: 'host-files' } as const;
@@ -92,21 +97,51 @@ it('saves options for the provider that is selected', async () => {
 });
 
 
-it('explains an empty option without saving the stored path', async () => {
-  const fake = installFakeApi({ isolation_status: { ...status([row('srt')], 'srt'), options: { srtBinary: '/tools/srt' } } });
-  rendered = await render(createElement(IsolationSection));
-  await act(async () => {
-    const input = rendered!.container.querySelector('input')!;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' ');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+describe('an emptied path of the stored options', () => {
+  /** The isolation commands over a profile with a stored srt path and a denial; every provider passes its check. */
+  const mountStored = async () => {
+    let settings = { isolation: { provider: 'srt', options: { srtBinary: '/tools/srt', extraDenyRead: ['/secrets'] } } } as unknown as ProfileSettings;
+    const profile = { id: 'default', settings: () => settings, store: { updateSettings: (_id: string, change: Partial<ProfileSettings>) => (settings = { ...settings, ...change }) } } as unknown as ProfileService;
+    const providers = { get: () => ({ capabilities: caps, check: async () => ({ ok: true }) }) } as unknown as IsolationProviders;
+    const registry = new CommandRegistry();
+    registerIsolationCommands(registry, { providers, profile });
+    const call = (id: string) => (input: unknown) => registry.invoke(id, structuredClone(input), { kind: 'ui' });
+    const fake = installFakeApi({ isolation_status: call('isolation_status'), isolation_set_provider: call('isolation_set_provider') });
+    rendered = await render(createElement(IsolationSection));
+    await flush();
+    return { fake, options: () => JSON.parse(JSON.stringify(settings.isolation.options)) as unknown };
+  };
+  const field = () => rendered!.container.querySelector<HTMLInputElement>('input')!;
+  const press = (label: string) => click([...rendered!.container.querySelectorAll('button')].find((button) => button.textContent === label)!);
+
+  it('is removed by Save options, and the other stored options stay', async () => {
+    const { options } = await mountStored();
+    expect(field().value, 'the stored path').toBe('/tools/srt');
+    await setValue(field(), ' ');
+    await press('Save options');
+    await flush();
+    expect(options(), 'the stored options').toEqual({ extraDenyRead: ['/secrets'] });
+    expect(field().value.trim(), 'the field is empty').toBe('');
+    expect(rendered!.container.querySelector('[role="alert"]'), 'no refusal').toBeNull();
   });
-  await act(async () => [...rendered!.container.querySelectorAll('button')].find((button) => button.textContent === 'Save options')!.click());
-  expect(fake.invoke.mock.calls.filter(([id]) => id === 'isolation_set_provider'), 'an empty path is not saved').toEqual([]);
-  expect(rendered.container.textContent, 'the field explains the refusal').toContain('Enter a value for srt path');
+
+  it('stays stored when the field is not touched', async () => {
+    const { options } = await mountStored();
+    await press('Save options');
+    expect(options(), 'the stored options').toEqual({ srtBinary: '/tools/srt', extraDenyRead: ['/secrets'] });
+  });
+
+  it('is left out of Check again, which saves nothing', async () => {
+    const { fake, options } = await mountStored();
+    await setValue(field(), '');
+    await press('Check again');
+    const tried = fake.invoke.mock.calls.filter(([id]) => id === 'isolation_status').at(-1)![1] as object;
+    expect(Object.entries(tried), 'the check takes the default in place of the stored path').toEqual([['srtBinary', undefined]]);
+    expect(options(), 'the stored options').toEqual({ srtBinary: '/tools/srt', extraDenyRead: ['/secrets'] });
+  });
 });
 
 it('accepts a cleared path when no path is stored', async () => {
-  const { setValue } = await import('../../testing/dom');
   const fake = installFakeApi({ isolation_status: status([row('local'), row('srt')]), isolation_set_provider: {} });
   rendered = await render(createElement(IsolationSection));
   const input = rendered.container.querySelector<HTMLInputElement>('input')!;
@@ -116,7 +151,6 @@ it('accepts a cleared path when no path is stored', async () => {
 });
 
 it.each([false, true])('uses the default after a refused path and check again: %s', async check => {
-  const { setValue } = await import('../../testing/dom');
   const fake = installFakeApi({ isolation_status: (options: Record<string, string>) => ({ ...status([row('local'), row('srt')]), options: { ...options } }), isolation_set_provider: { ok: false, error: { code: 'failed', message: 'refused' } } });
   rendered = await render(createElement(IsolationSection));
   const input = rendered.container.querySelector<HTMLInputElement>('input')!;
@@ -128,7 +162,6 @@ it.each([false, true])('uses the default after a refused path and check again: %
   expect(fake.invoke).toHaveBeenCalledWith('isolation_set_provider', { provider: 'srt' });
 });
 it.each(['  ', ' /tools/srt '])('trims an isolation option: %s', async value => {
-  const { setValue } = await import('../../testing/dom');
   const fake = installFakeApi({ isolation_status: status([row('srt')], 'srt'), isolation_set_provider: {} });
   rendered = await render(createElement(IsolationSection));
   await setValue(rendered.container.querySelector<HTMLInputElement>('input')!, value);

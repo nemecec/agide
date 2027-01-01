@@ -7,6 +7,7 @@ import { installFakeApi, type FakeApi } from '../testing/fakeApi';
 import { render, type Rendered } from '../testing/render';
 import { resetSetupStore } from '../panes/setup/setupStore';
 import { DialogRoot } from '../ui/Dialog';
+import { DialogFrame } from './DialogFrame';
 import { NewTaskDialog } from './NewTaskDialog';
 
 beforeEach(() => vi.useFakeTimers());
@@ -209,6 +210,20 @@ it('starts one task while pending and keeps its source after refusal for retry',
   fake.respond('task_start', {});
   await click(byId('task-start')!);
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('stays open on Cancel and Escape while the start is pending, and shows its failure', async () => {
+  let resolve!: (value: unknown) => void;
+  fake = installFakeApi({ ui_list_tree: { nodes: folders }, task_repositories: { repositories: [] }, task_start: () => new Promise((done) => { resolve = done; }) });
+  rendered = await render(createElement(DialogFrame, { onClose, children: createElement(NewTaskDialog, { parentFolderId: null, source: 'Keep my work', onClose }) }));
+  await click(byId('task-start')!);
+  await click(document.querySelector('[data-dialog-cancel]')!);
+  await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(onClose, 'a pending start keeps the dialog').not.toHaveBeenCalled();
+  await act(async () => resolve({ ok: false, error: { code: 'refused', message: 'Cannot start task' } }));
+  expect(text('task-error'), 'the failure shows in the dialog').toBe('Cannot start task');
+  await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(onClose, 'Escape closes the dialog after the answer').toHaveBeenCalledTimes(1);
 });
 
 it('looks up the repository for a pull request before the preview is expanded', async () => {

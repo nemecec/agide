@@ -283,6 +283,62 @@ describe('ChangesetView decisions', () => {
     expect(server.calls('review_send_back').at(-1), 'message and the chosen finding id').toEqual({ changesetId: CHANGESET, expectedHash: hex(5), message: 'Please fix', findingIds: ['rep1:0'] });
   });
 
+  it('stores the comments that are typed and not stored before it opens the send-back, which lists and sends them', async () => {
+    await mount({ threads: [threadRecord()] }, {}, FILE_ZERO);
+    const zones = [...diff().modified.zones.values()] as { domNode: HTMLElement }[];
+    const draft = zones.map((zone) => zone.domNode.querySelector<HTMLTextAreaElement>('[data-testid="review-thread-text"]')).find((box) => box !== null);
+    await setValue(draft!, 'Typed in the draft');
+    await click(byId('review-comment-changeset')!);
+    await setValue(byId('review-changeset-threads')!.querySelector('textarea')!, 'Typed in a new comment');
+    await click(byId('review-send-back')!);
+    await waitForPreview();
+    const called = server.fake.invoke.mock.calls.map(([id, input]) => (id === 'review_thread' ? (input as { action: string }).action : id)).filter((id) => ['edit', 'create', 'review_send_back'].includes(id));
+    expect(called, 'both stores come before the preview').toEqual(['edit', 'create', 'review_send_back']);
+    for (const body of ['Typed in the draft', 'Typed in a new comment']) {
+      expect(text('review-send-back-drafts'), `the dialog lists "${body}"`).toContain(body);
+      expect(text('review-send-back-text'), `the message holds "${body}"`).toContain(body);
+    }
+  });
+
+  it('opens no send-back while a typed comment is refused, says why and keeps the text', async () => {
+    await mount({ threads: [threadRecord({ level: 'changeset' })] }, { review_thread: { ok: false, error: { code: 'failed', message: 'the database is busy' } } }, []);
+    await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'Keep this comment');
+    await click(byId('review-send-back')!);
+    await flush();
+    expect(byId('review-send-back-dialog'), 'no dialog').toBeNull();
+    expect(text('review-action-error'), 'the reason').toContain('the database is busy');
+    expect((byId('review-thread-text') as HTMLTextAreaElement | null)?.value, 'the text stays').toBe('Keep this comment');
+    server.fake.respond('review_thread', server.detail.threads[0]);
+    await click(byId('review-send-back')!);
+    await flush();
+    expect([byId('review-send-back-dialog') !== null, byId('review-action-error')], 'the dialog opens once the comment is stored, and the reason is gone').toEqual([true, null]);
+  });
+
+  it('leaves a dialog open that the user opened while the comments are stored', async () => {
+    let release!: (value: unknown) => void;
+    await mount({ report: reportRecord({ verdict: 'accept', findings: [] }), threads: [threadRecord({ level: 'changeset' })] }, { review_thread: () => new Promise((resolve) => { release = resolve; }) }, []);
+    await setValue(byId('review-thread-text') as HTMLTextAreaElement, 'Slow to store');
+    await click(byId('review-send-back')!);
+    expect([byId('review-send-back')!.hasAttribute('data-loading'), (byId('review-accept') as HTMLButtonElement).disabled], 'the send-back waits, and nothing is accepted meanwhile').toEqual([true, true]);
+    await click(byId('review-reject')!);
+    await setValue(byId('review-reject-reason') as HTMLTextAreaElement, 'A reason');
+    await act(async () => release(server.detail.threads[0]));
+    await flush();
+    expect((byId('review-reject-reason') as HTMLTextAreaElement | null)?.value, 'the reason stays').toBe('A reason');
+  });
+
+  it('keeps an accept that is running busy while the send-back opens', async () => {
+    await mount({ report: reportRecord({ verdict: 'accept', findings: [] }) }, { review_accept: () => new Promise(() => undefined) });
+    await click(byId('review-accept')!);
+    await flush();
+    await click(byId('review-send-back')!);
+    await flush();
+    expect(byId('review-accept')!.hasAttribute('data-loading'), 'the accept has no answer yet').toBe(true);
+    await click(byId('review-accept')!);
+    await flush();
+    expect(server.calls('review_accept'), 'one accept is sent').toHaveLength(1);
+  });
+
   it('shows the message of the send-back as text with the hidden characters escaped', async () => {
     await mount({ threads: [threadRecord({ body: 'before\u202Eafter' })] });
     await click(byId('review-send-back')!);

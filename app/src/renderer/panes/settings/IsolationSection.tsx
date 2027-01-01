@@ -16,6 +16,9 @@ const OPTION_FIELD: Partial<Record<string, { key: 'srtBinary' | 'containerImage'
   container: { key: 'containerImage', label: 'Image' },
 };
 
+/** Options as the isolation commands read them: a key with the value undefined stands for the default and takes the stored option away, a key that is left out keeps it. */
+type TriedOptions = Record<string, string | undefined>;
+
 /** Text with `backtick` spans drawn as code. */
 function Code({ text }: { readonly text: string }) {
   return (
@@ -76,33 +79,29 @@ function ProviderChoice({ row, selected, value, onValue }: { readonly row: Provi
  */
 export function IsolationSection() {
   const [status, setStatus] = useState<IsolationStatus | undefined>(undefined);
-  const [stored, setStored] = useState<IsolationStatus['options']>({});
   const [tried, setTried] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<string | undefined>(undefined);
 
   const checks = useRef(0);
   /** Shows the answer of the newest check only: a check takes a while, and one from before a choice names the provider before it. */
-  const refresh = useCallback((options: Record<string, string> = {}) => {
+  const refresh = useCallback((options: TriedOptions = {}) => {
     const own = (checks.current += 1);
     void api()
       .invoke<IsolationStatus>('isolation_status', options)
       .then((result) => {
         if (own !== checks.current) return;
-        if (result.ok) { setStatus(result.value); if (Object.keys(options).length === 0) setStored(result.value.options); }
+        if (result.ok) setStatus(result.value);
         else setProblem(result.error.message);
       });
   }, []);
   useEffect(() => refresh(), [refresh]);
 
-  const optionsOf = (): Record<string, string> => Object.fromEntries(Object.entries(tried).map(([key, value]) => [key, value.trim()] as const).filter(([, value]) => value.trim() !== ''));
+  const optionsOf = (keys: readonly string[] = Object.keys(tried)): TriedOptions => Object.fromEntries(keys.filter((key) => tried[key] !== undefined).map((key) => [key, tried[key]?.trim() || undefined]));
 
   const choose = async (id: string): Promise<void> => {
     setProblem(undefined);
     const field = OPTION_FIELD[id];
-    if (field && stored[field.key] && tried[field.key] !== undefined && tried[field.key]!.trim() === '') { setProblem(`Enter a value for ${field.label}; the saved option is unchanged.`); return; }
-    const value = field ? tried[field.key]?.trim() : undefined;
-    const options = field && value ? { [field.key]: value } : {};
-    const result = await api().invoke('isolation_set_provider', { provider: id, ...options });
+    const result = await api().invoke('isolation_set_provider', { provider: id, ...optionsOf(field ? [field.key] : []) });
     if (!result.ok) setProblem(result.error.message);
     refresh(result.ok ? {} : optionsOf());
   };

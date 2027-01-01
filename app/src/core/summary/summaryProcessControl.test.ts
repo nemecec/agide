@@ -182,6 +182,23 @@ it('ends a dispose of the summarizer one second after the grace of the kill, als
   }
 });
 
+it('reads the budget stop of a summary whose envelope arrives after the exit of the program', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agide-summary-budget-'));
+  try {
+    const transcriptPath = join(root, 'session.jsonl');
+    writeFileSync(transcriptPath, JSON.stringify({ type: 'user', message: { content: 'Fix the build' } }));
+    fake.child = undefined;
+    const running = new ClaudeSessionSummarizer({ env: () => ({ HOME: root }), tempRoot: root }).summarize({ sessionId: 'one', transcriptPath }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(fake.child, 'the program started').toBeDefined());
+    fake.child.emit('exit', 1, null);
+    expect(fake.child.stdout.destroy, 'the output stays open after the exit').not.toHaveBeenCalled();
+    fake.done?.(Object.assign(new Error('exit'), { code: 1 }), JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true }));
+    expect(await running, 'the reason is the budget').toMatchObject({ code: 'failed', message: 'The summary run stopped at its budget.' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('a run that keeps the late output', () => {
   const failed = (extra: object): Error => Object.assign(new Error('ended'), extra);
   const start = (maxBuffer = 100) => {

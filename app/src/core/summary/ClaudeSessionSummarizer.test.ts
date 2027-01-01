@@ -241,6 +241,14 @@ describe('ClaudeSessionSummarizer', () => {
       expect((await reasonOf(JSON.stringify({ subtype: 'error_max_budget_usd', is_error: true }))).message, 'the budget reason').toBe('The summary run stopped at its budget.');
     });
 
+    it('says that the run stopped at its budget also when the program ends with status 1, and the exit status for any other output', async () => {
+      const exited = (stdout: string): Error => Object.assign(new Error('exit'), { code: 1, stdout });
+      expect((await reasonOf(exited(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true })))).message, 'the budget envelope').toBe('The summary run stopped at its budget.');
+      for (const stdout of ['', 'not json SECRET', JSON.stringify({ is_error: true, result: 'API error SECRET' })]) {
+        expect((await reasonOf(exited(stdout))).message, `the exit status for the output ${JSON.stringify(stdout)}`).toBe('The summary run ended with an error (exit status 1).');
+      }
+    });
+
     it('says that the output could not be read, without echoing it', async () => {
       const error = await reasonOf('not json SECRET');
       expect(error.message, 'a fixed text').toBe('The summary run returned output the app could not read.');

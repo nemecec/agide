@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { askTextRefusal } from '../assistant/schemas';
 import { resolveInput } from './schemas';
+import { setHostTools, type HostTools } from '../isolation/hostTools';
 import { IsolationError } from '../isolation/types';
 import { summaryArgs } from '../summary/summaryPrompt';
 import { KILL_GRACE_MS, type SummaryCall, type SummaryProcess } from '../summary/summaryProcess';
@@ -170,6 +172,65 @@ describe('QuickbarResolver: failed runs and the login check', () => {
     expect(await full(r, 'the budget please', 'r2'), 'the budget').toMatchObject({ code: 'failed', message: 'The run stopped at its budget.' });
     expect(codeOf(await full(r, 'garbage please', 'r3')), 'output that is not JSON').toBe('bad_output');
     expect(r.logins.length, 'only the error envelope checked the login').toBe(1);
+  });
+
+  describe('a run that ends with status 1', () => {
+    const budget = JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true });
+    const exited = (stdout: string): Error => Object.assign(new Error('exit'), { code: 1, stdout });
+
+    it('answers the stop at the budget without a login check', async () => {
+      const r = rig(async () => {
+        throw exited(budget);
+      });
+      r.loginAnswer = false;
+      expect(await full(r, 'do something'), 'the budget').toMatchObject({ status: 'error', code: 'failed', message: 'The run stopped at its budget.' });
+      expect(r.logins, 'no login check').toEqual([]);
+    });
+
+    it('checks the login for an error envelope and for output that is no envelope', async () => {
+      for (const stdout of [JSON.stringify({ is_error: true, result: 'x' }), 'not json', '']) {
+        const r = rig(async () => {
+          throw exited(stdout);
+        });
+        r.loginAnswer = false;
+        expect(codeOf(await full(r, 'do something')), `the login is asked for the output ${JSON.stringify(stdout)}`).toBe('not_signed_in');
+      }
+    });
+
+    it('answers cancelled for a cancelled request that stopped at its budget', async () => {
+      const held = heldCli({ ignoreAbort: true });
+      const r = rig(held.cli.run);
+      const cancelled = full(r, 'a request');
+      await vi.waitFor(() => expect(held.pending.length, 'the run started').toBe(1));
+      r.resolver.cancel();
+      held.pending[0]!.reject(exited(budget));
+      expect(codeOf(await cancelled), 'the cancel stays the reason').toBe('cancelled');
+    });
+
+    it('reads an envelope that arrives after the exit of the program', async () => {
+      const stream = () => Object.assign(new EventEmitter(), { destroy: vi.fn() });
+      const child = Object.assign(new EventEmitter(), { pid: 1, stdout: stream(), stderr: stream(), kill: vi.fn() });
+      let done: ((error: Error, stdout: string, stderr: string) => void) | undefined;
+      const restore = setHostTools({
+        require: () => '/fake/claude',
+        execFile: (_program: string, _args: string[], _options: unknown, callback: typeof done) => {
+          done = callback;
+          return child;
+        },
+      } as unknown as HostTools);
+      try {
+        const r = rig(undefined as unknown as SummaryProcess);
+        const running = full(r, 'do something');
+        await vi.waitFor(() => expect(done, 'the program started').toBeDefined());
+        child.emit('exit', 1, null);
+        const closed = child.stdout.destroy.mock.calls.length;
+        done?.(Object.assign(new Error('exit'), { code: 1 }), budget, '');
+        expect(await running, 'the budget').toMatchObject({ code: 'failed', message: 'The run stopped at its budget.' });
+        expect(closed, 'the output stays open after the exit').toBe(0);
+      } finally {
+        restore();
+      }
+    });
   });
 
   it('answers bad_output for output above the limit and checks no login', async () => {

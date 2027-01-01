@@ -18,3 +18,9 @@ export function cliResultOf(stdout: string): CliResult {
   if (object['is_error'] === true || typeof object['result'] !== 'string') return { kind: 'error' };
   return { kind: 'text', text: object['result'] };
 }
+
+/** Whether a run that ended with an exit status stopped at its budget: the CLI can end such a run with status 1, and the error of the process carries the envelope in `stdout`. */
+export function stoppedAtBudget(error: unknown): boolean {
+  const { code, stdout } = (error ?? {}) as { code?: unknown; stdout?: unknown };
+  return typeof code === 'number' && typeof stdout === 'string' && cliResultOf(stdout).kind === 'budget';
+}

@@ -135,8 +135,13 @@ describe('the inbox module', () => {
 
   describe('the retention schedule', () => {
     const DAY = 86_400_000;
+    const HOUR = 3_600_000;
+    /** The fake clock holds the timers of an hour and more. The shorter ones, such as the sweep that coordination runs every second, stay on the real clock: a day of them is tens of thousands of steps. */
     const startWithFakeTimers = async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const real = globalThis.setTimeout;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldClearNativeTimers: true });
+      const fake = globalThis.setTimeout;
+      globalThis.setTimeout = ((work: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => (ms < HOUR ? real : fake)(work, ms, ...args)) as typeof setTimeout;
       const running = await start();
       const purge = vi.spyOn(running.services.inbox, 'purgeDone');
       return { running, purge };

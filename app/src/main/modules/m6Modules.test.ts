@@ -30,6 +30,8 @@ const saved = { ...process.env };
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'm6-modules-'));
   work = mkdtempSync(join(tmpdir(), 'm6-work-'));
+  // The profile module takes the folder that this variable names, and the shell that runs the tests can have it set.
+  delete process.env['CLAUDE_CONFIG_DIR'];
   process.env['AGIDE_CLAUDE_BIN'] = FAKE_CLAUDE;
   process.env['AGIDE_SESSION_CWD'] = work;
   process.env['FAKE_CLAUDE_RECORD'] = join(dir, 'launches.jsonl');

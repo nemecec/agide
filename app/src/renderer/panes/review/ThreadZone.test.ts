@@ -293,6 +293,62 @@ describe('a reply', () => {
   });
 });
 
+describe('Resolve while the composer holds text that is not stored', () => {
+  const replied = (...drafts: ReturnType<typeof userMessage>[]) => threadRecord({ state: 'sent', messages: [sent, agentMessage(), ...drafts] });
+  const openReply = async (body: string): Promise<void> => {
+    await mount(replied());
+    await click(byId('review-thread-reply')!);
+    await setValue(box()!, body);
+  };
+  const actions = () => onAction.mock.calls.map(([action]) => ('body' in action ? [action.action, action.body] : [action.action]));
+
+  it('stores a typed reply before it resolves the thread', async () => {
+    await openReply('Typed just before Resolve');
+    await click(byId('review-thread-resolve')!);
+    await rendered!.unmount();
+    rendered = undefined;
+    expect(actions(), 'the reply is stored once, and the thread is resolved after it').toEqual([['reply', 'Typed just before Resolve'], ['resolve']]);
+  });
+
+  it('does not resolve when the reply is refused, shows the reason and keeps the text', async () => {
+    await openReply('Keep this reply');
+    results.push({ ok: false, message: 'The store is unavailable' });
+    await click(byId('review-thread-resolve')!);
+    await tick(0);
+    expect(actions(), 'the store is the only call').toEqual([['reply', 'Keep this reply']]);
+    expect(box()?.value, 'the text stays').toBe('Keep this reply');
+    expect(byId('review-thread-composer')!.textContent, 'the reason shows under the text').toContain('The store is unavailable');
+  });
+
+  it('stores also what is typed during the store, and resolves after that', async () => {
+    let release: (result: ActionResult) => void = () => undefined;
+    await openReply('One');
+    onAction.mockImplementationOnce(() => new Promise<ActionResult>((resolve) => void (release = resolve)));
+    await click(byId('review-thread-resolve')!);
+    await setValue(box()!, 'One two');
+    expect(actions(), 'Resolve waits for the answer of the store').toEqual([['reply', 'One']]);
+    await act(async () => release({ ok: true, thread: replied(userMessage({ id: 'tm_00000000000a', body: 'One' })) }));
+    await tick(0);
+    expect(actions(), 'the later text is stored before the thread is resolved').toEqual([['reply', 'One'], ['edit', 'One two'], ['resolve']]);
+  });
+
+  it('resolves after Cancel dropped a text that was refused', async () => {
+    await mount(replied(userMessage({ id: 'tm_00000000000a', body: 'Thanks' })));
+    await setValue(box()!, 'Thanks, but');
+    results.push({ ok: false, message: 'The store is unavailable' });
+    await tick(1_100);
+    await click(byId('review-thread-cancel')!);
+    await click(byId('review-thread-resolve')!);
+    expect(actions(), 'the refusal of the dropped text does not hold the thread open').toEqual([['edit', 'Thanks, but'], ['resolve']]);
+  });
+
+  it('resolves without a store when the reply holds only blanks', async () => {
+    await openReply('   ');
+    await click(byId('review-thread-resolve')!);
+    expect(actions(), 'blanks are not stored').toEqual([['resolve']]);
+  });
+});
+
 describe('the buttons', () => {
   it('resolves, and reopens a resolved thread', async () => {
     await mount(threadRecord({ state: 'sent' }));
